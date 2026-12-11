@@ -380,6 +380,15 @@
       text-align: center;
     }
 
+    .boot-instructions {
+      margin: 0 0 1rem;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      line-height: 1.55;
+    }
+    .boot-instructions summary { color: var(--accent); cursor: pointer; }
+    .boot-instructions ol { margin: 0.45rem 0 0.4rem 1.25rem; }
+
     .flash-note {
       font-size: 0.72rem;
       color: var(--text-muted);
@@ -560,6 +569,40 @@
       <div class="field" id="envField" style="display:none">
         <select id="envSelect" onchange="onEnvChange(this.value)"></select>
       </div>
+
+      <details class="boot-instructions" id="bootInstructions" hidden>
+        <summary>How to enter boot mode</summary>
+        <div data-boot-arch="esp32" hidden>
+          <ol>
+            <li>Connect the board with a USB data cable.</li>
+            <li>Hold <strong>BOOT</strong>, tap and release <strong>RESET</strong> or <strong>EN</strong>, then release <strong>BOOT</strong>. If there is only a BOOT button, try holding it while reconnecting USB.</li>
+            <li>Click <strong>Flash Device via USB</strong> and select the port that appears in download mode.</li>
+          </ol>
+          <p>Button labels and sequences vary. Follow your board's documentation if these steps differ.</p>
+        </div>
+        <div data-boot-arch="nrf52" hidden>
+          <ol>
+            <li>Connect the board with a USB data cable.</li>
+            <li>Try <strong>Enter DFU Mode</strong> after building if your board supports a 1200-baud reset. Many nRF52 boards also enter the bootloader when you tap <strong>RESET</strong> twice quickly.</li>
+            <li>Use the board's documented update tool and file format to install the firmware.</li>
+          </ol>
+          <p>Some boards use a dedicated DFU button or a different sequence. Check the board's bootloader instructions.</p>
+        </div>
+        <div data-boot-arch="rp2040" hidden>
+          <ol>
+            <li>Disconnect USB, then hold <strong>BOOTSEL</strong> while reconnecting the board with a USB data cable.</li>
+            <li>Release <strong>BOOTSEL</strong> when the bootloader drive appears, usually as <strong>RPI-RP2</strong>.</li>
+            <li>Use your board's update instructions. The bootloader drive accepts UF2 files.</li>
+          </ol>
+        </div>
+        <div data-boot-arch="stm32" hidden>
+          <ol>
+            <li>For boards with a ROM bootloader switch, hold or set <strong>BOOT0</strong> as directed by the board's documentation.</li>
+            <li>Tap <strong>RESET</strong> or power-cycle the board. On USB DFU-capable boards, look for a DFU device in your update tool.</li>
+            <li>Flash using the board's documented tool and file format, then restore the normal boot setting and reset.</li>
+          </ol>
+        </div>
+      </details>
 
       <div class="card-title" id="flagsTitle" style="display:none">3 · Customise Build Flags</div>
       <div class="flags-toggle-row" id="flagsToggleRow" style="display:none">
@@ -874,6 +917,7 @@
     currentEnv     = null;
     currentEnvType = '';
     currentArch    = '';
+    document.getElementById('bootInstructions').hidden = true;
     envSelect.innerHTML = '';
     flagsCont.innerHTML = '';
     envField.style.display = 'none';
@@ -886,7 +930,6 @@
 
     const variant = allVariants.find(v => v.id === variantId);
     if (!variant || !variant.envs.length) return;
-    currentArch = variant.arch || '';
 
     // Populate role dropdown
     variant.envs.forEach(e => {
@@ -916,6 +959,14 @@
     const envEntry = variant && variant.envs.find(e => e.id === envId);
     currentEnv     = envId;
     currentEnvType = envEntry ? (envEntry.type || '') : '';
+    currentArch = envEntry?.arch || variant?.arch || '';
+    const bootInstructions = document.getElementById('bootInstructions');
+    let hasInstructions = false;
+    for (const steps of bootInstructions.querySelectorAll('[data-boot-arch]')) {
+      steps.hidden = steps.dataset.bootArch !== currentArch;
+      hasInstructions ||= !steps.hidden;
+    }
+    bootInstructions.hidden = !hasInstructions;
     renderFlags();
     document.getElementById('flagsTitle').style.display = 'block';
     document.getElementById('flagsToggleRow').style.display = 'flex';
@@ -1341,16 +1392,18 @@
         document.getElementById('flashContainer').classList.add('visible');
         document.getElementById('resetBtn').classList.add('visible');
 
-        // Show DFU mode button only for nRF52 variants; update hint text accordingly
-        const dfuBtn    = document.getElementById('dfuBtn');
+        const dfuBtn = document.getElementById('dfuBtn');
+        const flashBtn = document.getElementById('flashBtn');
         const flashNote = document.getElementById('flashNote');
-        if (currentArch === 'nrf52') {
-          dfuBtn.style.display = '';
-          dfuBtn.disabled      = false;
-          flashNote.innerHTML  = 'Requires Chrome or Edge &nbsp;·&nbsp; Enter DFU mode first, then connect and flash';
+        dfuBtn.style.display = currentArch === 'nrf52' ? '' : 'none';
+        dfuBtn.disabled = false;
+        flashBtn.style.display = currentArch === 'esp32' ? '' : 'none';
+        if (currentArch === 'esp32') {
+          flashNote.textContent = 'In Chrome or Edge, put the board in download mode before choosing its USB port.';
+        } else if (currentArch === 'nrf52') {
+          flashNote.textContent = 'Enter DFU mode, then use your board’s documented update tool to install the firmware.';
         } else {
-          dfuBtn.style.display = 'none';
-          flashNote.innerHTML  = 'Requires Chrome or Edge &nbsp;·&nbsp; Connect device via USB, then select it from the port picker';
+          flashNote.textContent = 'Download the firmware and follow your board’s update instructions.';
         }
       } else {
         setStatus('error');

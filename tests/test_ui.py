@@ -471,3 +471,31 @@ def test_esp32_flash_validates_and_writes_for_selected_port(
         assert page.evaluate("window.testCompression") is expected_compression
         assert page.evaluate("window.testTypedImage")
         expect(page.locator("#flashStatusText")).to_contain_text("Flash complete")
+
+
+def test_boot_mode_help_matches_selected_hardware(page, server_url):
+    instructions = {
+        "esp32": "BOOT",
+        "nrf52": "twice quickly",
+        "rp2040": "BOOTSEL",
+        "stm32": "BOOT0",
+    }
+    variants = [{
+        "id": arch, "label": arch, "arch": arch,
+        "envs": [{"id": f"{arch}_repeater", "type": "repeater", "label": "Repeater"}],
+    } for arch in instructions]
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": variants}))
+    page.goto(server_url)
+    help_panel = page.locator("#bootInstructions")
+    expect(help_panel).to_be_hidden()
+    for arch, text in instructions.items():
+        page.select_option("#variantSelect", arch)
+        if help_panel.get_attribute("open") is None:
+            help_panel.locator("summary").click()
+        active = help_panel.locator(f"[data-boot-arch='{arch}']")
+        expect(active).to_be_visible()
+        expect(active).to_contain_text(text)
+        expect(help_panel.locator("[data-boot-arch]:visible")).to_have_count(1)
+    page.select_option("#variantSelect", "")
+    expect(help_panel).to_be_hidden()
