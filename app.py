@@ -10,7 +10,6 @@ import re
 import json
 import uuid
 import shutil
-import zipfile
 import subprocess
 import threading
 import tempfile
@@ -112,7 +111,7 @@ def _save_cached_firmware(key, bin_path, zip_path, arch, env_id):
         BUILD_CACHE[key] = result
 
 
-def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str = "", env_id: str = "") -> str:
+def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str = "", env_id: str = "", *, arch: str = "") -> str:
     """Return a stable hex digest for a (variant, firmware_type, branch, commit) combination.
 
     Builds that use custom flags are never cached, so flags are not included
@@ -121,7 +120,7 @@ def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str 
     """
     canonical = json.dumps(
         {"variant": variant, "firmware_type": firmware_type, "branch": branch, "commit": commit,
-         "repo": _firmware_source(branch)[0], "env": env_id, "format": 1},
+         "repo": _firmware_source(branch)[0], "env": env_id, "format": 2 if arch == ARCH_NRF52 else 1},
         sort_keys=True,
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -957,19 +956,21 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
                     raise RuntimeError("Build succeeded but firmware .bin not found.")
                 bin_path = matches[0]
 
-        # For nRF52 builds, package the hex into a DFU zip as well
+        # PlatformIO packages the selected board's application and DFU metadata.
         zip_path = None
         if arch == ARCH_NRF52:
-            zip_path = build_dir / "firmware_dfu.zip"
-            with zipfile.ZipFile(str(zip_path), "w", zipfile.ZIP_DEFLATED) as zf:
-                zf.write(str(bin_path), bin_path.name)
-            log(f"[builder] ✓ DFU zip created: {zip_path.name}")
+            generated_zip = build_dir / "firmware.zip"
+            if generated_zip.is_file():
+                zip_path = generated_zip
+                log(f"[builder] ✓ PlatformIO DFU package available: {zip_path.name}")
+            else:
+                log("[builder] No PlatformIO DFU package generated. The HEX download is available.")
 
         # ── Cache the result so identical requests are served instantly ───────
         # Builds with custom flags are never cached — they are personalised and
         # must not be served to other users.
         if not custom_flags and repo_commit:
-            key = _build_cache_key(variant_folder, env_type, branch, repo_commit, env_id)
+            key = _build_cache_key(variant_folder, env_type, branch, repo_commit, env_id, arch=arch)
             try:
                 _save_cached_firmware(key, bin_path, zip_path, arch, env_id)
             except OSError as cache_exc:
@@ -1084,7 +1085,7 @@ def api_build():
     # Builds that use custom flags are never served from cache.
     if not custom_flags:
         commit = _get_branch_head_commit(branch)
-        cache_key = _build_cache_key(variant_folder, env_type, branch, commit, env_id)
+        cache_key = _build_cache_key(variant_folder, env_type, branch, commit, env_id, arch=env_arch)
         cached = _cached_firmware(cache_key) if commit else None
         if cached:
             job_id = str(uuid.uuid4())

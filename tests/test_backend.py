@@ -427,7 +427,7 @@ class TestBuildCache:
         """Create a cache entry for the given parameters and return the cache key."""
         from app import _build_cache_key, BUILD_CACHE, BUILD_CACHE_LOCK
 
-        key = _build_cache_key(variant, firmware_type, branch, commit, f"{variant}_{firmware_type}")
+        key = _build_cache_key(variant, firmware_type, branch, commit, f"{variant}_{firmware_type}", arch=arch)
         cache_dir = tmp_path / "cache" / key
         cache_dir.mkdir(parents=True)
 
@@ -990,3 +990,11 @@ def test_variant_refresh_fetches_only_when_branch_revision_changes(client, monke
     assert app_module._refresh_branch_variants(branch, new_commit) is new_catalog
     assert fetched == [(branch, new_commit)]
     assert app_module.BRANCH_ENV_ARCH_MAP[branch][target] == ARCH_NRF52
+
+
+def test_dfu_cache_key_skips_legacy_hex_wrappers():
+    from app import _build_cache_key
+
+    args = ("ikoka_nano_nrf", "repeater", "main", "a" * 40, "ikoka_nano_nrf_30dbm_repeater_ble_dfu")
+    assert _build_cache_key(*args, arch=ARCH_NRF52) != _build_cache_key(*args)
+    assert _build_cache_key(*args, arch=ARCH_ESP32) == _build_cache_key(*args)

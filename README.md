@@ -6,7 +6,7 @@ The builder compiles firmware with PlatformIO, streams build logs, and offers fi
 
 ### nRF52 DFU
 
-For supported nRF52 boards, build the firmware and download the Intel HEX file. On boards that support a 1200-baud USB reset, **Enter DFU Mode** in Chrome or Edge can reboot the board into its bootloader. Use the board's documented update tool and firmware format to install the update. The builder's ZIP contains the same HEX file, so a tool that requires a bootloader-specific DFU package may need a packaging step first.
+For supported nRF52 boards, build the firmware and download the Intel HEX file. On boards that support a 1200-baud USB reset, **Enter DFU Mode** in Chrome or Edge can reboot the board into its bootloader. Use the board's documented update tool and firmware format to install the update. When PlatformIO generates a DFU ZIP for the selected board, the builder offers that package alongside the HEX download. Use the ZIP with a compatible DFU tool.
 
 ![MeshCore CFW Builder](Screenshot.png)
 
