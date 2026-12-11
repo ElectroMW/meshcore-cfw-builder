@@ -998,3 +998,8 @@ def test_dfu_cache_key_skips_legacy_hex_wrappers():
     args = ("ikoka_nano_nrf", "repeater", "main", "a" * 40, "ikoka_nano_nrf_30dbm_repeater_ble_dfu")
     assert _build_cache_key(*args, arch=ARCH_NRF52) != _build_cache_key(*args)
     assert _build_cache_key(*args, arch=ARCH_ESP32) == _build_cache_key(*args)
+
+
+def test_esp32c6_base_uses_esp32_build_architecture():
+    ini = "[board]\nextends = esp32c6_base\n[env:board_repeater]\nextends = board\n"
+    assert app_module._variant_environments("board", ini)[0]["arch"] == ARCH_ESP32

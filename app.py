@@ -211,6 +211,7 @@ PLATFORM_ARCH_MAP = {
 # Stripping the "_base" suffix gives the arch name (e.g. "esp32_base" → "esp32").
 BASE_SECTION_ARCH_MAP = {
     "esp32_base":  ARCH_ESP32,
+    "esp32c6_base": ARCH_ESP32,
     "nrf52_base":  ARCH_NRF52,
     "rp2040_base": ARCH_RP2040,
     "stm32_base":  ARCH_STM32,
