@@ -212,6 +212,7 @@
     .log-panel { position: sticky; top: 1rem; }
     .log-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       gap: 0.75rem;
       margin-bottom: 0.75rem;
@@ -306,7 +307,6 @@
       justify-content: center;
       gap: 0.5rem;
     }
-    .reset-btn.visible { display: flex; }
     .reset-btn:hover { border-color: var(--accent); color: var(--accent); }
 
     .flash-container {
@@ -379,6 +379,8 @@
       color: var(--text-muted);
       text-align: center;
     }
+
+    .source-note { margin-top: 0.4rem; color: var(--text-muted); font-size: 0.8rem; }
 
     .boot-instructions {
       margin: 0 0 1rem;
@@ -553,9 +555,10 @@
       <div class="card-title">1 · Select Hardware</div>
       <div class="field" id="branchField">
         <label for="branchSelect">Branch or release</label>
-        <select id="branchSelect" onchange="onBranchChange(this.value)">
-          <option value="">Loading firmware sources…</option>
+        <select id="branchSelect" onchange="onBranchChange(this.value)" disabled>
+          <option value="">Loading branches and releases…</option>
         </select>
+        <p id="releaseLoadNote" class="source-note" role="status" hidden>Official MeshCore releases are currently unavailable.</p>
         <a id="bbnFirmwareLink" href="?branch=spam9b-any-region" hidden>BBN Firmware</a>
       </div>
       <div class="field" id="variantField">
@@ -633,7 +636,7 @@
         <div class="log-header">
           <div class="card-title" style="margin-bottom:0">Build Log</div>
           <span class="status-badge status-idle" id="statusBadge" role="status">Idle</span>
-          <div style="margin-left:auto;display:flex;gap:0.4rem;align-items:center">
+          <div style="margin-left:auto;display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center">
             <button id="debugToggleBtn"
                     style="background:none;border:1px solid var(--border);color:var(--text-muted);
                            border-radius:6px;font-size:0.72rem;padding:0.2rem 0.6rem;cursor:pointer"
@@ -643,7 +646,7 @@
             <button style="background:none;border:1px solid var(--border);
                            color:var(--text-muted);border-radius:6px;font-size:0.72rem;
                            padding:0.2rem 0.6rem;cursor:pointer"
-                    onclick="clearLog()">Clear</button>
+                    onclick="clearLog()">Clear log</button>
           </div>
         </div>
       <div class="log-box" id="logBox">
@@ -699,15 +702,6 @@
         <div style="border-top:1px solid var(--border);margin:1rem 0 0.75rem"></div>
         <div class="console-box" id="consoleBox"></div>
       </div>
-
-      <!-- Reset button: shown after a build finishes (success or error) -->
-      <button class="reset-btn" id="resetBtn" onclick="resetBuild()">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0">
-          <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/>
-          <path d="M3 3v5h5"/>
-        </svg>
-        Reset Build Window
-      </button>
 
       <!-- Debug panel: shown when debug toggle is clicked -->
       <div class="debug-panel" id="debugPanel">
@@ -809,51 +803,52 @@
     select.appendChild(group);
   }
 
-  async function loadReleaseOptions(select) {
+  async function loadSourceCatalog(path) {
     try {
-      const response = await fetch('/api/releases');
-      if (!response.ok) return;
-      const data = await response.json();
-      releaseRepoUrl = data.repo_url || '';
-      addSourceGroup(select, 'Official MeshCore releases',
-        (data.releases || []).map(tag => [`release:${tag}`, tag]));
-    } catch { /* Fork branches remain available during an upstream outage. */ }
+      const response = await fetch(path);
+      return response.ok ? await response.json() : {};
+    } catch {
+      return {};
+    }
   }
 
   async function loadBranches() {
     const sel = document.getElementById('branchSelect');
-    try {
-      const res = await fetch('/api/branches');
-      const data = await res.json();
-      const branches = data.branches || [];
-      branchRepoUrl = data.repo_url || '';
-      document.getElementById('bbnFirmwareLink').hidden = !branches.includes('spam9b-any-region');
-      sel.innerHTML = '';
-      addSourceGroup(sel, 'Branches', branches.map(branch => [branch, branch]));
-      const requested = _getParam('branch');
-      const releaseOptions = loadReleaseOptions(sel);
-      if (requested?.startsWith('release:') || !branches.length) await releaseOptions;
-      if (!sel.options.length) {
-        sel.innerHTML = '<option value="">No firmware sources found</option>';
-        return;
-      }
-      const requestedExists = Array.from(sel.options).some(opt => opt.value === requested);
-      if (requested?.startsWith('release:') && !requestedExists) {
-        const unavailable = new Option('Requested release unavailable', '', true, true);
-        unavailable.disabled = true;
-        sel.prepend(unavailable);
-        return;
-      }
-      const preferred = requestedExists
-        ? requested
-        : (branches.includes('main') ? 'main' : sel.options[0].value);
-      sel.value = preferred;
-      currentBranch = preferred;
-      updateRepoLink(preferred);
-      await loadVariantsForBranch(preferred);
-    } catch {
-      sel.innerHTML = '<option value="">Failed to load firmware sources</option>';
+    const [branchData, releaseData] = await Promise.all([
+      loadSourceCatalog('/api/branches'),
+      loadSourceCatalog('/api/releases'),
+    ]);
+    const branches = branchData.branches || [];
+    const releases = releaseData.releases || [];
+    branchRepoUrl = branchData.repo_url || '';
+    releaseRepoUrl = releaseData.repo_url || '';
+    document.getElementById('bbnFirmwareLink').hidden = !branches.includes('spam9b-any-region');
+    document.getElementById('releaseLoadNote').hidden = !branches.length || releases.length > 0;
+
+    sel.replaceChildren();
+    addSourceGroup(sel, 'Branches', branches.map(branch => [branch, branch]));
+    addSourceGroup(sel, 'Official MeshCore releases', releases.map(tag => [`release:${tag}`, tag]));
+    if (!sel.options.length) {
+      sel.add(new Option('No firmware sources available', ''));
+      return;
     }
+
+    sel.disabled = false;
+    const requested = _getParam('branch');
+    const requestedExists = Array.from(sel.options).some(opt => opt.value === requested);
+    if (requested?.startsWith('release:') && !requestedExists) {
+      const unavailable = new Option('Requested release unavailable', '', true, true);
+      unavailable.disabled = true;
+      sel.prepend(unavailable);
+      return;
+    }
+    const preferred = requestedExists
+      ? requested
+      : (branches.includes('main') ? 'main' : sel.options[0].value);
+    sel.value = preferred;
+    currentBranch = preferred;
+    updateRepoLink(preferred);
+    await loadVariantsForBranch(preferred);
   }
 
   async function onBranchChange(branch) {
@@ -1183,13 +1178,19 @@
     </div>`;
   }
 
-  function resetBuild() {
-    setBuilding(false);
-    setStatus('idle');
-    document.getElementById('downloadBtn').classList.remove('visible');
+  function clearPreviousBuild() {
+    for (const id of ['downloadBtn', 'downloadZipBtn']) {
+      const download = document.getElementById(id);
+      download.classList.remove('visible');
+      download.onclick = null;
+    }
     document.getElementById('flashContainer').classList.remove('visible');
     document.getElementById('consolePanel').classList.remove('visible');
-    document.getElementById('resetBtn').classList.remove('visible');
+    const flashBtn = document.getElementById('flashBtn');
+    flashBtn.disabled = false;
+    flashBtn.style.background = '';
+    document.getElementById('flashBtnText').textContent = 'Flash Device via USB';
+    document.getElementById('flashProgress').classList.remove('visible');
     document.getElementById('dfuBtnText').textContent = 'Enter DFU Mode';
     debugFiles  = {};
     debugActive = null;
@@ -1214,22 +1215,9 @@
     if (building) return;
     if (!currentEnv) return;
     if (!validateFlags()) return;
+    clearPreviousBuild();
     setBuilding(true);
     setStatus('running');
-    document.getElementById('downloadBtn').classList.remove('visible');
-    document.getElementById('downloadZipBtn').classList.remove('visible');
-    document.getElementById('flashContainer').classList.remove('visible');
-    document.getElementById('consolePanel').classList.remove('visible');
-    document.getElementById('resetBtn').classList.remove('visible');
-    // Reset DFU button text so it's fresh for the next build
-    document.getElementById('dfuBtnText').textContent = 'Enter DFU Mode';
-    // Reset debug panel
-    debugFiles  = {};
-    debugActive = null;
-    document.getElementById('debugToggleBtn').disabled = true;
-    document.getElementById('debugTabs').innerHTML     = '';
-    document.getElementById('debugCode').innerHTML     = '<span style="color:var(--text-muted)">Waiting for build flags to be applied\u2026</span>';
-    clearLog();
     appendLog(`Starting build: ${currentEnv}`, 'log-info');
 
     // If "Custom flags" is checked but every visible flag is still at its
@@ -1390,7 +1378,6 @@
         // Flash button — passes buffer to inline flasher
         window._flashBuffer = _fwBuffer;
         document.getElementById('flashContainer').classList.add('visible');
-        document.getElementById('resetBtn').classList.add('visible');
 
         const dfuBtn = document.getElementById('dfuBtn');
         const flashBtn = document.getElementById('flashBtn');
@@ -1408,11 +1395,9 @@
       } else {
         setStatus('error');
         appendLog(data.error || 'Build failed.', 'log-error');
-        document.getElementById('resetBtn').classList.add('visible');
       }
     } catch {
       setStatus('error');
-      document.getElementById('resetBtn').classList.add('visible');
     }
   }
 

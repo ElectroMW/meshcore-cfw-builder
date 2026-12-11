@@ -17,10 +17,20 @@ previous=$(docker inspect -f '{{.Config.Image}}' meshcore-builder 2>/dev/null ||
 candidate="cfw-builder:$revision"
 [[ "$previous" != "$candidate" ]] || exit 0
 
-tested_revision=$(curl -fsS --max-time 15 \
-    "https://api.github.com/repos/$repository/actions/workflows/tests.yml/runs?branch=main&event=push&status=success&per_page=1" |
-    python3 -c 'import json, sys; runs = json.load(sys.stdin)["workflow_runs"]; print(runs[0]["head_sha"] if runs else "")')
-[[ "$tested_revision" == "$revision" ]] || exit 0
+# Check the actual run for this commit. Filtering by status on GitHub can lag
+# behind the completed run and keep a tested revision from deploying.
+curl -fsS --max-time 15 \
+    "https://api.github.com/repos/$repository/actions/workflows/tests.yml/runs?head_sha=$revision" |
+    python3 -c '
+import json, sys
+runs = json.load(sys.stdin)["workflow_runs"]
+revision = sys.argv[1]
+sys.exit(not any(
+    run["head_sha"] == revision and run["head_branch"] == "main"
+    and run["event"] == "push" and run["status"] == "completed"
+    and run["conclusion"] == "success" for run in runs
+))
+' "$revision" || exit 0
 
 release="$releases/$revision"
 mkdir -p "$release"

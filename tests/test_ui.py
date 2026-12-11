@@ -306,69 +306,28 @@ class TestBuildButtonBehaviour:
         expect(page.locator("#envSelect")).to_be_visible()
 
 
-class TestResetButton:
-    """Tests that verify the Reset button correctly re-enables UI controls."""
+def test_building_disables_source_and_hardware_selectors(page, server_url):
+    page.goto(server_url)
+    expect(page.locator("#branchSelect")).to_be_enabled()
+    page.evaluate("setBuilding(true)")
+    expect(page.locator("#branchSelect")).to_be_disabled()
+    expect(page.locator("#variantSelect")).to_be_disabled()
 
-    def test_reset_re_enables_build_button(self, page: Page, server_url: str):
-        """After resetBuild() the build button must be enabled when an env is selected."""
-        page.goto(server_url)
 
-        # Wait for variants and select one
-        page.wait_for_function(
-            "document.querySelector('#variantSelect').options.length > 1",
-            timeout=5000,
-        )
-        page.select_option("#variantSelect", index=1)
-        page.wait_for_selector("#envField", state="visible", timeout=3000)
-        # The first role option is auto-selected; wait for the build button to be enabled
-        page.wait_for_function("!document.getElementById('buildBtn').disabled", timeout=3000)
-
-        # Simulate a completed build by calling setBuilding(true) then resetBuild()
-        page.evaluate("() => { setBuilding(true); }")
-        expect(page.locator("#buildBtn")).to_be_disabled()
-
-        page.evaluate("() => { resetBuild(); }")
-        # After reset, build button must be enabled again (env is still selected)
-        expect(page.locator("#buildBtn")).to_be_enabled()
-
-    def test_reset_re_enables_branch_select(self, page: Page, server_url: str):
-        """branchSelect must not be disabled after resetBuild()."""
-        page.goto(server_url)
-
-        # Simulate a build in progress then reset
-        page.evaluate("() => { setBuilding(true); }")
-        expect(page.locator("#branchSelect")).to_be_disabled()
-
-        page.evaluate("() => { resetBuild(); }")
-        expect(page.locator("#branchSelect")).to_be_enabled()
-
-    def test_reset_re_enables_variant_select(self, page: Page, server_url: str):
-        """variantSelect must not be disabled after resetBuild()."""
-        page.goto(server_url)
-
-        page.evaluate("() => { setBuilding(true); }")
-        expect(page.locator("#variantSelect")).to_be_disabled()
-
-        page.evaluate("() => { resetBuild(); }")
-        expect(page.locator("#variantSelect")).to_be_enabled()
-
-    def test_set_building_true_disables_selects(self, page: Page, server_url: str):
-        """Calling setBuilding(true) must disable branchSelect, variantSelect, and envSelect."""
-        page.goto(server_url)
-        page.evaluate("() => { setBuilding(true); }")
-        expect(page.locator("#branchSelect")).to_be_disabled()
-        expect(page.locator("#variantSelect")).to_be_disabled()
-        expect(page.locator("#envSelect")).to_be_disabled()
-
-    def test_reset_hides_reset_button(self, page: Page, server_url: str):
-        """resetBuild() must hide the reset button itself."""
-        page.goto(server_url)
-        # Make it visible first
-        page.evaluate("() => { document.getElementById('resetBtn').classList.add('visible'); }")
-        expect(page.locator("#resetBtn")).to_be_visible()
-        page.evaluate("() => { resetBuild(); }")
-        expect(page.locator("#resetBtn")).not_to_be_visible()
-
+def test_clear_log_leaves_downloads_and_flash_controls(page, server_url):
+    page.goto(server_url)
+    page.evaluate("""() => {
+        appendLog('Build complete');
+        for (const id of ['flashContainer', 'consolePanel', 'downloadBtn', 'downloadZipBtn']) {
+            document.getElementById(id).classList.add('visible');
+        }
+        window._flashBuffer = new ArrayBuffer(16);
+    }""")
+    page.locator(".log-header").get_by_role("button", name="Clear log").click()
+    expect(page.locator("#logBox")).not_to_contain_text("Build complete")
+    for item in ["flashContainer", "consolePanel", "downloadBtn", "downloadZipBtn"]:
+        expect(page.locator(f"#{item}")).to_be_visible()
+    assert page.evaluate("window._flashBuffer.byteLength") == 16
 
 
 def test_official_release_uses_its_own_variant_selection(page, server_url):
@@ -499,3 +458,26 @@ def test_boot_mode_help_matches_selected_hardware(page, server_url):
         expect(help_panel.locator("[data-boot-arch]:visible")).to_have_count(1)
     page.select_option("#variantSelect", "")
     expect(help_panel).to_be_hidden()
+
+
+@pytest.mark.parametrize("upstream_available", [True, False])
+def test_source_selector_waits_for_both_catalogs(page, server_url, upstream_available):
+    held_requests = []
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
+    page.route("**/api/releases", lambda route: held_requests.append(route))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": FAKE_VARIANTS}))
+    with page.expect_response("**/api/branches"), page.expect_request("**/api/releases"):
+        page.goto(server_url)
+    selector = page.locator("#branchSelect")
+    expect(selector).to_be_disabled()
+    expect(selector.locator("option")).to_have_text("Loading branches and releases…")
+    assert len(held_requests) == 1
+    if upstream_available:
+        held_requests[0].fulfill(json={"releases": ["repeater-v1.19.0"]})
+        expect(selector.locator("option")).to_have_text(["main", "repeater-v1.19.0"])
+        expect(page.locator("#releaseLoadNote")).to_be_hidden()
+    else:
+        held_requests[0].fulfill(status=502)
+        expect(selector.locator("option")).to_have_text(["main"])
+        expect(page.locator("#releaseLoadNote")).to_be_visible()
+    expect(selector).to_be_enabled()
