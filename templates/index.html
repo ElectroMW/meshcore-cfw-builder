@@ -1552,19 +1552,11 @@
 
     let transport;
     try {
-      // esptool-js bundle.js has exactly one Buffer usage:
-      //   Buffer.from(A,"base64").toString("binary")  — decoding the stub binary
-      // atob(A) is the exact browser equivalent. Patch it directly in the bundle
-      // text so no Buffer polyfill is needed at all.
       let _esptoolBlobUrl = window._esptoolBlobUrl;
       if (!_esptoolBlobUrl) {
-        statusText.textContent = 'Loading flasher…';
-        let bundleText = await fetch('https://unpkg.com/esptool-js@0.4.3/bundle.js').then(r => r.text());
-        bundleText = bundleText.replace(
-          'Buffer.from(A,"base64").toString("binary")',
-          'atob(A)'
-        );
-        const blob = new Blob([bundleText], { type: 'application/javascript' });
+        const response = await fetch('https://unpkg.com/esptool-js@0.7.1/bundle.js');
+        if (!response.ok) throw new Error(`Could not load the ESP32 flasher (HTTP ${response.status}).`);
+        const blob = new Blob([await response.text()], { type: 'application/javascript' });
         _esptoolBlobUrl = URL.createObjectURL(blob);
         window._esptoolBlobUrl = _esptoolBlobUrl;
       }
@@ -1587,7 +1579,8 @@
       const port = await navigator.serial.requestPort({ filters: ESP32_FILTERS });
       // Native Espressif USB ports can time out on the stub's baud-change command.
       // Matching the ROM speed skips that command in esptool-js.
-      const baudrate = port.getInfo().usbVendorId === 0x303A ? 115200 : 921600;
+      const nativeUsb = port.getInfo().usbVendorId === 0x303A;
+      const baudrate = nativeUsb ? 115200 : 921600;
       transport = new Transport(port, false);
 
       const loader = new ESPLoader({
@@ -1603,36 +1596,43 @@
       statusText.textContent = 'Connecting to device…';
       consoleLog('[flash] Connecting to device…\n', 'sys');
       await loader.main();
-      consoleLog('[flash] Connected. Starting flash…\n', 'sys');
-
-      // Convert ArrayBuffer → binary string (required by esptool-js)
       const bytes = new Uint8Array(buffer);
-      let binaryStr = '';
-      for (let i = 0; i < bytes.length; i++) binaryStr += String.fromCharCode(bytes[i]);
+      const { BOOTLOADER_FLASH_OFFSET: offset, CHIP_NAME: chipName, IMAGE_CHIP_ID: chipId } = loader.chip;
+      if (offset + 24 > bytes.length || bytes[offset] !== 0xe9) {
+        throw new Error(`Firmware has no bootloader header at 0x${offset.toString(16)} for ${chipName}. Check the selected board and rebuild.`);
+      }
+      const imageChipId = bytes[offset + 12] | (bytes[offset + 13] << 8);
+      if (imageChipId !== chipId) {
+        throw new Error(`Firmware chip ID ${imageChipId} does not match ${chipName} (ID ${chipId}). Check the selected board and rebuild.`);
+      }
 
+      const writeMode = nativeUsb ? 'uncompressed' : 'compressed';
+      consoleLog(`[flash] Connected. Starting ${writeMode} flash…\n`, 'sys');
       statusText.textContent = 'Erasing & flashing…';
       await loader.writeFlash({
-        fileArray: [{ data: binaryStr, address: 0x0 }],
+        fileArray: [{ data: bytes, address: 0x0 }],
         flashSize: 'keep',
-        eraseAll:  false,
-        compress:  true,
+        flashMode: 'keep',
+        flashFreq: 'keep',
+        eraseAll: false,
+        compress: !nativeUsb,
         reportProgress(fileIndex, written, total) {
           const pct = Math.round((written / total) * 100);
           fill.style.width = pct + '%';
           statusText.textContent = `Flashing… ${pct}%`;
         },
         calculateMD5Hash(image) {
-          return CryptoJS.MD5(CryptoJS.enc.Latin1.parse(image)).toString();
+          return CryptoJS.MD5(CryptoJS.lib.WordArray.create(image)).toString();
         }
       });
 
       await transport.disconnect();
 
       fill.style.width = '100%';
-      statusText.textContent = '✓ Flash complete! Device is restarting…';
+      statusText.textContent = '✓ Flash complete. Reset the device if needed.';
       btnText.textContent = '✓ Flashed Successfully';
       btn.style.background = '#1a5c38';
-      consoleLog('[flash] ✓ Complete! Device is restarting.\n', 'sys');
+      consoleLog('[flash] ✓ Complete. Reset the device if needed.\n', 'sys');
 
     } catch (e) {
       if (e.name === 'NotFoundError') {

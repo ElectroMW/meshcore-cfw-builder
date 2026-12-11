@@ -419,8 +419,15 @@ def test_queue_advances_without_log_stream(page, server_url):
     expect(page.locator("#buildBtn")).to_be_enabled()
 
 
-@pytest.mark.parametrize("vendor, expected_baudrate", [(0x303A, 115200), (0x10C4, 921600)])
-def test_esp32_flash_uses_speed_for_selected_port(page, server_url, vendor, expected_baudrate):
+@pytest.mark.parametrize("vendor, header, expected_baudrate, expected_compression", [
+    (0x303A, [0xe9, 9], 115200, False),
+    (0x10C4, [0xe9, 9], 921600, True),
+    (0x303A, [0xff, 9], 115200, None),
+    (0x303A, [0xe9, 0], 115200, None),
+])
+def test_esp32_flash_validates_and_writes_for_selected_port(
+    page, server_url, vendor, header, expected_baudrate, expected_compression
+):
     page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
     page.route("**/api/releases", lambda route: route.fulfill(json={"releases": []}))
     page.add_init_script(f"""
@@ -430,22 +437,37 @@ def test_esp32_flash_uses_speed_for_selected_port(page, server_url, vendor, expe
     """)
     page.goto(server_url)
     page.evaluate("""
-        async () => {
-            window._flashBuffer = new Uint8Array([1, 2, 3]).buffer;
+        async ([magic, chipId]) => {
+            const data = new Uint8Array(32);
+            data[0] = magic;
+            data[12] = chipId;
+            window._flashBuffer = data.buffer;
             window._esptoolBlobUrl = URL.createObjectURL(new Blob([`
                 export class Transport {
                     async disconnect() { window.testDisconnected = true; }
                 }
                 export class ESPLoader {
                     constructor(options) { window.testBaudrate = options.baudrate; }
-                    async main() {}
-                    async writeFlash(options) { window.testFlashAddress = options.fileArray[0].address; }
+                    async main() {
+                        this.chip = { BOOTLOADER_FLASH_OFFSET: 0, CHIP_NAME: 'ESP32-S3', IMAGE_CHIP_ID: 9 };
+                    }
+                    async writeFlash(options) {
+                        window.testFlashAddress = options.fileArray[0].address;
+                        window.testCompression = options.compress;
+                        window.testTypedImage = options.fileArray[0].data instanceof Uint8Array;
+                    }
                 }
             `], { type: 'application/javascript' }));
             await window.startFlash();
         }
-    """)
+    """, header)
     assert page.evaluate("window.testBaudrate") == expected_baudrate
-    assert page.evaluate("window.testFlashAddress") == 0
     assert page.evaluate("window.testDisconnected")
-    expect(page.locator("#flashStatusText")).to_contain_text("Flash complete")
+    if expected_compression is None:
+        assert page.evaluate("window.testFlashAddress") is None
+        expect(page.locator("#flashStatusText")).to_contain_text("Check the selected board")
+    else:
+        assert page.evaluate("window.testFlashAddress") == 0
+        assert page.evaluate("window.testCompression") is expected_compression
+        assert page.evaluate("window.testTypedImage")
+        expect(page.locator("#flashStatusText")).to_contain_text("Flash complete")
