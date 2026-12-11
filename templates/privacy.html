@@ -4,7 +4,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MeshCore Custom Firmware Builder</title>
+  <title>Privacy Policy | MeshCore Custom Firmware Builder</title>
   <style>
     :root {
       --bg: #0f1117;
@@ -243,7 +243,7 @@
       <line x1="18" y1="27" x2="9" y2="18" stroke="#4f8ef7" stroke-width="1.5" />
     </svg>
     <div>
-      <h1>Heltec v3 MeshCore GPS Firmware Builder</h1>
+      <h1>MeshCore Custom Firmware Builder</h1>
       <p>Privacy Policy</p>
     </div>
     <a class="back-link" href="/credits" style="margin-left: auto;">
@@ -261,112 +261,44 @@
   </header>
 
   <div class="content">
-    <div class="page-title">Privacy Policy</div>
-    <div class="page-subtitle">Last updated: March 2026 &nbsp;·&nbsp; MeshCore Custom Firmware Builder</div>
+    <h1 class="page-title">Privacy Policy</h1>
+    <div class="page-subtitle">Updated December 2026 · MeshCore Custom Firmware Builder</div>
 
-    <!-- What this tool does -->
-    <div class="section">
-      <h2><span class="icon icon-blue">ℹ</span> What This Tool Does</h2>
-      <p>This is a self-hosted web tool that clones the latest
-        <span class="highlight">MeshCore firmware</span> from GitHub,
-        compiles it with your chosen settings using PlatformIO, and delivers the
-        resulting <span class="chip">.bin</span> file to your browser for download
-        or direct USB flashing. It runs entirely on a local server on your own machine —
-        no data leaves your computer to any external service operated by this tool.
-      </p>
-    </div>
+    <section class="section">
+      <h2>Build requests</h2>
+      <p>The hosted builder receives your selected firmware branch, board, firmware type, and any custom flags you submit. These can include an advertised name and location, device passwords, a Bluetooth PIN, and Wi-Fi credentials. The server applies the flags to temporary build files and uses them to compile your firmware. The resulting firmware can contain the values you supply.</p>
+      <p>Builds use randomly generated job IDs. Anyone who has a job ID can access its available status, logs, debug configuration, and firmware while the job is available. Build output and debug configuration can include custom flags. Keep your job ID and personalised firmware private.</p>
+    </section>
 
-    <!-- What you enter -->
-    <div class="section">
-      <h2><span class="icon icon-yellow">✎</span> Information You Enter</h2>
-      <p>To customise your firmware you may enter:</p>
-      <ul>
-        <li><span class="highlight">GPS pin numbers</span> — RX, TX, and Enable GPIO pin assignments</li>
-        <li><span class="highlight">BLE PIN code</span> — the pairing PIN for BLE companion radio builds</li>
-        <li><span class="highlight">WiFi SSID and password</span> — network credentials for WiFi companion radio builds
-        </li>
-        <li><span class="highlight">Repeater advertised name</span> — the name broadcast by the repeater</li>
-        <li><span class="highlight">Repeater admin password</span> — the administrative password for the repeater</li>
-      </ul>
-      <p style="margin-top:0.75rem;">This information is sent over the local loopback network
-        (<span class="chip">127.0.0.1</span>) to the local build server. It is written into
-        the firmware source files, compiled, and then <span class="highlight">permanently
-          deleted</span> as described below. It is never stored in a database, logged to disk,
-        transmitted to a third party, or retained beyond the lifetime of the build.</p>
-    </div>
+    <section class="section">
+      <h2>Browser storage and share links</h2>
+      <p>The builder saves flag values you edit, including passwords and PINs, in this site's local storage on your browser. The values can persist after you close the page. Clear the site's data in your browser to remove them.</p>
+      <p>Share links can include the selected branch, target, and shareable flag values such as an advertised name or location. The builder excludes password, PIN, and Wi-Fi credential fields from generated links. Review any link before sharing it.</p>
+    </section>
 
-    <!-- Temporary build files -->
-    <div class="section">
-      <h2><span class="icon icon-green">🗑</span> Temporary Build Files &amp; Automatic Deletion</h2>
-      <p>Each build job creates a temporary directory inside the container's temp folder
-        (<span class="chip">/tmp/meshcore_builds/&lt;job-id&gt;/</span>). This directory
-        contains a full clone of the MeshCore GitHub repository with your custom flags
-        applied, plus the compiled firmware artefacts.</p>
-      <p><span class="highlight">Deletion happens automatically in all of the following cases:</span></p>
-      <ul>
-        <li>Immediately after the compiled <span class="chip">.bin</span> is downloaded by your browser</li>
-        <li>Immediately after the firmware is fetched by the browser for USB flashing</li>
-        <li>If you navigate away from the page while a build is queued or running — the build is cancelled and the
-          directory is wiped</li>
-        <li>Every time the build server starts up — all leftover directories from previous sessions are removed</li>
-      </ul>
-      <p>No firmware binary or build artefact is retained on the server after delivery.</p>
-    </div>
+    <section class="section">
+      <h2>Build files and caches</h2>
+      <p>The server attempts to remove a job's temporary files when it serves the primary firmware file or processes a cancellation. Downloading only the ZIP leaves the job available. When you leave during a build, the browser attempts to send a cancellation request. Uncollected, failed, or interrupted jobs may leave files until the builder restarts and clears its temporary build directory.</p>
+      <p>Default firmware and compatible compiled objects can be cached across container replacements. Jobs submitted with custom flags bypass these shared firmware and object caches. PlatformIO also maintains a cache of packages and toolchains.</p>
+    </section>
 
-    <!-- USB flashing -->
-    <div class="section">
-      <h2><span class="icon icon-blue">🔌</span> USB Flashing (Web Serial API)</h2>
-      <p>When you click <span class="highlight">Flash Device via USB</span>, your browser
-        uses the <span class="highlight">Web Serial API</span> to communicate directly with
-        your connected ESP32-S3. This is a browser-to-device connection — serial port data
-        goes from your browser to your device only. The local build server is not involved
-        in the flashing process at all, and no serial data is transmitted over any network.</p>
-      <p>You must explicitly grant the browser permission to access the serial port each
-        time you flash. This permission is not stored beyond the current browser session.</p>
-    </div>
+    <section class="section">
+      <h2>USB and DFU</h2>
+      <p>ESP32 flashing and the nRF52 DFU-mode trigger use Web Serial to communicate directly between your browser and the connected device. Your browser manages the serial-port permission. The hosted server supplies the compiled firmware.</p>
+    </section>
 
-    <!-- Third-party resources -->
-    <div class="section">
-      <h2><span class="icon icon-yellow">☁</span> Third-Party Network Requests</h2>
-      <p>The page loads two JavaScript libraries from public CDNs. These requests are made
-        by your browser and are subject to those CDNs' own privacy policies:</p>
-      <ul>
-        <li><span class="chip">cdnjs.cloudflare.com</span> — CryptoJS (used for MD5 checksum
-          verification during USB flashing)</li>
-        <li><span class="chip">unpkg.com</span> — esptool-js (the browser-side ESP32 flash
-          tool, fetched once when you first click Flash)</li>
-      </ul>
-      <p>Beyond these two library fetches, your browser makes no other outbound requests
-        initiated by this tool. The build server itself fetches the MeshCore source code from
-        <span class="chip">github.com/meshcore-dev/MeshCore</span> on your behalf — this is
-        a standard <span class="chip">git clone</span> with no credentials or identifying
-        headers attached.
-      </p>
-    </div>
-
-    <!-- No analytics -->
-    <div class="section">
-      <h2><span class="icon icon-green">✓</span> No Analytics, No Cookies, No Logging</h2>
-      <p>No analytics, telemetry, cookies, user accounts, or session identifiers of any kind. HTTP request logs from the Flask server are suppressed. Build job IDs are random UUIDs generated per-session and discarded on completion.</p>
-    </div>
-
-    <!-- Local hosting -->
-    <div class="section">
-      <h2><span class="icon icon-green">🐳</span> Docker Container — Self-Hosted</h2>
-      <p>This MeshCore custom firmware tool runs as a <span class="highlight">Docker container.</span>
-          The container runs on Linux and has no outbound connections beyond the GitHub clone
-          and the CDN library fetches described above.
-          <p>The only persistent Docker volume is the PlatformIO toolchain cache
-            (<span class="chip">pio-cache:/root/.platformio</span>), which contains compiler
-            toolchains only — no user data, build sources, or compiled firmware.</p>
-    </div>
+    <section class="section">
+      <h2>Network services and operational logs</h2>
+      <p>Cloudflare handles traffic for the public site and can process request information such as IP addresses and URLs as part of delivering and protecting the service. The builder works without an account. Application errors and other operational output may be retained in server logs.</p>
+      <p>The builder page loads CryptoJS from Cloudflare's cdnjs. When you use ESP32 flashing, it fetches esptool-js from unpkg. These browser requests can disclose standard request information to those services. The build server contacts GitHub for firmware source and metadata, and PlatformIO and dependency hosts for packages and toolchains.</p>
+    </section>
 
   </div>
 
   <footer>
     MeshCore Custom Firmware Builder &nbsp;·&nbsp;
-    <a href="https://github.com/meshcore-dev/MeshCore" style="color: var(--accent); text-decoration: none;"
-      target="_blank">meshcore-dev/MeshCore</a>
+    <a href="https://github.com/ElectroMW/MeshCore" style="color: var(--accent); text-decoration: none;"
+      target="_blank" rel="noopener noreferrer">ElectroMW/MeshCore</a>
     &nbsp;·&nbsp;
     <a href="/credits" style="color: var(--text-muted); text-decoration: none;">Credits</a>
     &nbsp;·&nbsp;
