@@ -2,6 +2,7 @@
 Shared pytest fixtures for MeshCore firmware builder tests.
 """
 
+import json
 import queue
 import zipfile
 import pytest
@@ -112,6 +113,15 @@ def client(tmp_path, monkeypatch):
         yield c
 
 
+def make_dfu_zip(path):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("manifest.json", json.dumps({
+            "manifest": {"application": {"bin_file": "firmware.bin", "dat_file": "firmware.dat"}},
+        }))
+        archive.writestr("firmware.bin", b"application")
+        archive.writestr("firmware.dat", b"init packet")
+
+
 def make_done_job(tmp_path, job_id: str, arch: str = ARCH_ESP32, env_id: str = "heltec_v3_repeater"):
     """Inject a completed build job into the builds registry and create real temp files."""
     import app as app_module
@@ -123,10 +133,8 @@ def make_done_job(tmp_path, job_id: str, arch: str = ARCH_ESP32, env_id: str = "
         bin_path = job_dir / "firmware.hex"
         bin_path.write_bytes(b":00000001FF\n")  # minimal valid Intel HEX end record
 
-        # Create the DFU zip (as app.py would)
-        zip_path = job_dir / "firmware_dfu.zip"
-        with zipfile.ZipFile(str(zip_path), "w", zipfile.ZIP_DEFLATED) as zf:
-            zf.write(str(bin_path), bin_path.name)
+        zip_path = job_dir / "firmware.zip"
+        make_dfu_zip(zip_path)
     else:
         bin_path = job_dir / "firmware-merged.bin"
         bin_path.write_bytes(b"\xde\xad\xbe\xef" * 4)

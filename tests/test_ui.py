@@ -242,7 +242,7 @@ class TestDownloadButtons:
             assert zip_resp.ok
             assert "application/zip" in zip_resp.headers.get("content-type", "")
             zf = zipfile.ZipFile(io.BytesIO(zip_resp.body()))
-            assert any(n.endswith(".hex") for n in zf.namelist())
+            assert set(zf.namelist()) == {"manifest.json", "firmware.bin", "firmware.dat"}
         finally:
             with app_module.builds_lock:
                 app_module.builds.pop(job_id, None)

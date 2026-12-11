@@ -15,7 +15,7 @@ import pytest
 
 import app as app_module
 from app import ARCH_ESP32, ARCH_NRF52
-from tests.conftest import make_done_job
+from tests.conftest import make_dfu_zip, make_done_job
 
 
 # ── Index / static routes ─────────────────────────────────────────────────────
@@ -199,13 +199,17 @@ class TestApiDownloadZip:
         cd = resp.headers.get("Content-Disposition", "")
         assert ".zip" in cd
 
-    def test_nrf52_zip_content_contains_hex(self, client, done_nrf52_job):
-        """The downloaded zip must contain a .hex file."""
+    def test_nrf52_download_preserves_the_generated_dfu_archive(self, client, done_nrf52_job):
+        from pathlib import Path
+
+        generated = Path(app_module.builds[done_nrf52_job]["zip_path"]).read_bytes()
         resp = client.get(f"/api/download_zip/{done_nrf52_job}")
         assert resp.status_code == 200
-        zf = zipfile.ZipFile(io.BytesIO(resp.data))
-        names = zf.namelist()
-        assert any(n.endswith(".hex") for n in names), f"No .hex found in zip: {names}"
+        assert resp.data == generated
+        with zipfile.ZipFile(io.BytesIO(resp.data)) as archive:
+            manifest = json.loads(archive.read("manifest.json"))["manifest"]["application"]
+            assert archive.read(manifest["bin_file"]) == b"application"
+            assert archive.read(manifest["dat_file"]) == b"init packet"
 
     def test_nrf52_zip_does_not_clean_up_job(self, client, done_nrf52_job):
         """Downloading the zip must NOT wipe the build job (firmware fetch should do that)."""
@@ -1038,12 +1042,7 @@ def test_dfu_artifact_preserves_platformio_archive_and_rejects_hex_wrapper(tmp_p
         archive.writestr("firmware.hex", ":00000001FF\n")
     with pytest.raises(RuntimeError, match="invalid nRF52 DFU ZIP"):
         app_module._firmware_artifacts(tmp_path, ARCH_NRF52)
-    with zipfile.ZipFile(package, "w") as archive:
-        archive.writestr("manifest.json", json.dumps({
-            "manifest": {"application": {"bin_file": "firmware.bin", "dat_file": "firmware.dat"}},
-        }))
-        archive.writestr("firmware.bin", b"application")
-        archive.writestr("firmware.dat", b"init packet")
+    make_dfu_zip(package)
     original = package.read_bytes()
     assert app_module._firmware_artifacts(tmp_path, ARCH_NRF52) == (tmp_path / "firmware.hex", package)
     assert package.read_bytes() == original
