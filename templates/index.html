@@ -206,6 +206,18 @@
       justify-content: center;
       gap: 0.4rem;
     }
+    .bbn-firmware-link:not([hidden]) {
+      display: inline-block;
+      margin-bottom: 1rem;
+      padding: 0.55rem 0.85rem;
+      border-radius: 6px;
+      background: var(--accent);
+      color: #0f1117;
+      font-weight: 700;
+      text-decoration: none;
+    }
+    .bbn-firmware-link:hover { opacity: 0.9; }
+
     .share-link-btn:hover { border-color: var(--accent); color: var(--accent); }
 
     /* ── Log panel ── */
@@ -553,13 +565,13 @@
   <div>
     <div class="card">
       <div class="card-title">1 · Select Hardware</div>
+      <a class="bbn-firmware-link" id="bbnFirmwareLink" href="?branch=bbn-brew" hidden>BBN Firmware</a>
       <div class="field" id="branchField">
         <label for="branchSelect">Branch or release</label>
         <select id="branchSelect" onchange="onBranchChange(this.value)" disabled>
           <option value="">Loading branches and releases…</option>
         </select>
         <p id="releaseLoadNote" class="source-note" role="status" hidden>Official MeshCore releases are currently unavailable.</p>
-        <a id="bbnFirmwareLink" href="?branch=spam9b-any-region" hidden>BBN Firmware</a>
       </div>
       <div class="field" id="variantField">
         <label>Hardware variant</label>
@@ -822,7 +834,7 @@
     const releases = releaseData.releases || [];
     branchRepoUrl = branchData.repo_url || '';
     releaseRepoUrl = releaseData.repo_url || '';
-    document.getElementById('bbnFirmwareLink').hidden = !branches.includes('spam9b-any-region');
+    document.getElementById('bbnFirmwareLink').hidden = !branches.includes('bbn-brew');
     document.getElementById('releaseLoadNote').hidden = !branches.length || releases.length > 0;
 
     sel.replaceChildren();
@@ -840,7 +852,10 @@
     }
 
     sel.disabled = false;
-    const requested = _getParam('branch');
+    let requested = _getParam('branch');
+    if (requested === 'spam9b-any-region' && !branches.includes(requested) && branches.includes('bbn-brew')) {
+      requested = 'bbn-brew';
+    }
     const requestedExists = Array.from(sel.options).some(opt => opt.value === requested);
     if (requested?.startsWith('release:') && !requestedExists) {
       const unavailable = new Option('Requested release unavailable', '', true, true);

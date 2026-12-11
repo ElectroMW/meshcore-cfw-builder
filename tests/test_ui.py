@@ -483,3 +483,16 @@ def test_source_selector_waits_for_both_catalogs(page, server_url, upstream_avai
         expect(selector.locator("option")).to_have_text(["main"])
         expect(page.locator("#releaseLoadNote")).to_be_visible()
     expect(selector).to_be_enabled()
+
+
+def test_bbn_button_and_legacy_link_select_renamed_branch(page, server_url):
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main", "bbn-brew"]}))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": FAKE_VARIANTS}))
+    page.goto(server_url + "/?branch=spam9b-any-region")
+    expect(page.locator("#branchSelect")).to_have_value("bbn-brew")
+    shortcut = page.get_by_role("link", name="BBN Firmware")
+    expect(shortcut).to_be_visible()
+    expect(shortcut).to_have_attribute("href", "?branch=bbn-brew")
+    page.select_option("#branchSelect", "main")
+    shortcut.click()
+    expect(page.locator("#branchSelect")).to_have_value("bbn-brew")
