@@ -222,6 +222,7 @@ VARIANT_READY              = threading.Event()
 
 # Per-branch caches  – branch name → list-of-variant-dicts (or None while loading)
 BRANCH_VARIANT_CACHE:     dict[str, list | None] = {}
+BRANCH_VARIANT_REVISIONS: dict[str, str] = {}
 BRANCH_ENV_TO_VARIANT:    dict[str, dict]        = {}  # env_id → variant folder
 BRANCH_ENV_TYPE_MAP:      dict[str, dict]        = {}  # env_id → type_key
 BRANCH_ENV_INJECT_INFO:   dict[str, dict]        = {}  # env_id → inject_info
@@ -240,7 +241,7 @@ def _variant_folder_to_label(name: str) -> str:
     UPPER_WORDS = {
         "sx1262", "sx1268", "sx1276", "ble", "usb", "gps", "nrf", "nrf52",
         "rp2040", "esp32", "stm32", "e22", "ct62", "c3", "c6", "s3", "l1",
-        "v2", "v3", "v4", "m1", "m2", "m3", "m5", "m6", "tft", "wsl3", "rs232",
+        "v2", "v3", "v4", "m1", "m2", "m3", "m5", "m6", "tft", "wsl3", "rs232", "dfu",
     }
     parts = re.split(r'[-_]', name)
     result = [p.upper() if p.lower() in UPPER_WORDS else p.capitalize() for p in parts if p]
@@ -366,26 +367,26 @@ def _parse_github_repo(url: str):
     return None
 
 
-def _get_branches(repo_url: str) -> list[str]:
-    """
-    Return a sorted list of branch names for *repo_url*.
-    Uses ``git ls-remote --heads`` so it works with any public Git host.
-    Returns an empty list on any error.
-    """
+def _get_branch_heads(repo_url: str) -> dict[str, str]:
+    """List branch names and their head commits in one Git request."""
     try:
         result = subprocess.run(
-            ["git", "ls-remote", "--heads", repo_url],
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=20,
+            ["git", "ls-remote", "--heads", repo_url], capture_output=True,
+            text=True, encoding="utf-8", errors="replace", timeout=20,
         )
-        branches = []
-        for line in result.stdout.splitlines():
-            m = re.match(r'^[0-9a-f]+\trefs/heads/(.+)$', line)
-            if m:
-                branches.append(m.group(1))
-        return sorted(branches)
-    except Exception:
-        return []
+        if result.returncode == 0:
+            return {
+                name: commit for commit, name in re.findall(
+                    r"^([0-9a-f]+)\trefs/heads/(.+)$", result.stdout, re.MULTILINE
+                )
+            }
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+    return {}
+
+
+def _get_branches(repo_url: str) -> list[str]:
+    return sorted(_get_branch_heads(repo_url))
 
 
 def _fetch_variant_ini(args):
@@ -400,14 +401,14 @@ def _fetch_variant_ini(args):
         return folder, None
 
 
-def _discover_variants(branch: str = "main") -> list:
+def _discover_variants(branch: str = "main", commit: str = "") -> list:
     """Fetch variants from GitHub; return sorted list of {id, label, envs} dicts."""
     repo_url, _ = _firmware_source(branch)
     gh = _parse_github_repo(repo_url)
     if gh is None:
         raise ValueError(f"Firmware source is not a recognised GitHub HTTPS URL: {repo_url!r}")
     owner, repo = gh
-    commit = _get_branch_head_commit(branch)
+    commit = commit or _get_branch_head_commit(branch)
     if not commit:
         raise RuntimeError(f"Could not resolve firmware source {branch!r}")
     tree_url = f"https://api.github.com/repos/{owner}/{repo}/git/trees/{commit}?recursive=1"
@@ -446,12 +447,12 @@ def _discover_variants(branch: str = "main") -> list:
     ]
 
 
-VARIANT_REFRESH_INTERVAL = 900  # seconds between background refreshes
+VARIANT_REFRESH_INTERVAL = 120  # seconds between branch revision checks
 
 _DEFAULT_BRANCH = "main"   # updated to first branch in the repo list once branches are known
 
 
-def _update_branch_cache(branch: str, data: list):
+def _update_branch_cache(branch: str, data: list, commit: str):
     """Store *data* in the per-branch cache and refresh the global default-branch aliases."""
     global VARIANT_CACHE, _DEFAULT_BRANCH
     e2v = {}
@@ -470,6 +471,7 @@ def _update_branch_cache(branch: str, data: list):
                 }
     with VARIANT_CACHE_LOCK:
         BRANCH_VARIANT_CACHE[branch]   = data
+        BRANCH_VARIANT_REVISIONS[branch] = commit
         BRANCH_ENV_TO_VARIANT[branch]  = e2v
         BRANCH_ENV_TYPE_MAP[branch]    = etm
         BRANCH_ENV_INJECT_INFO[branch] = eii
@@ -487,19 +489,35 @@ def _update_branch_cache(branch: str, data: list):
             ENV_ARCH_MAP.update(eam)
 
 
+def _refresh_branch_variants(branch: str, commit: str = "") -> list:
+    commit = commit or _get_branch_head_commit(branch)
+    if not commit:
+        raise RuntimeError(f"Could not resolve firmware source {branch!r}")
+    with VARIANT_CACHE_LOCK:
+        existing = BRANCH_VARIANT_CACHE.get(branch)
+        if existing is not None and BRANCH_VARIANT_REVISIONS.get(branch) == commit:
+            return existing
+    data = _discover_variants(branch, commit)
+    _update_branch_cache(branch, data, commit)
+    return data
+
+
 def _load_variants_background():
     while True:
         with VARIANT_CACHE_LOCK:
             branches = dict.fromkeys((_DEFAULT_BRANCH, *BRANCH_VARIANT_CACHE))
+        # Release catalogs are loaded on demand from tagged source.
+        heads = _get_branch_heads(MESHCORE_REPO_URL)
         for branch in branches:
+            if branch not in heads:
+                continue
             try:
-                data = _discover_variants(branch=branch)
-                _update_branch_cache(branch, data)
+                _refresh_branch_variants(branch, heads[branch])
                 if branch == _DEFAULT_BRANCH:
                     VARIANT_READY.set()
             except Exception as exc:
                 app.logger.warning("Variant refresh for %r failed: %s", branch, exc)
-        time.sleep(VARIANT_REFRESH_INTERVAL if VARIANT_READY.is_set() else 60)
+        time.sleep(VARIANT_REFRESH_INTERVAL)
 
 
 threading.Thread(target=_load_variants_background, daemon=True).start()
@@ -1028,8 +1046,7 @@ def api_variants():
             return jsonify({"status": "loading", "variants": []})
         # Fetch on demand for non-default (or never-loaded default) branches
         try:
-            data = _discover_variants(branch=branch)
-            _update_branch_cache(branch, data)
+            data = _refresh_branch_variants(branch)
         except Exception as exc:
             app.logger.error(f"Variant discovery for branch {branch!r} failed: {exc}")
             return jsonify({"status": "error", "error": str(exc), "variants": []}), 502

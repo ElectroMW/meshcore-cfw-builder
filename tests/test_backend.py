@@ -960,3 +960,33 @@ extends = esp32_base
     assert {target["label"] for target in targets} == {
         "Repeater — SX1262", "Repeater — SX1268", "Repeater — SX1268 Bridge Espnow",
     }
+
+
+def test_variant_refresh_fetches_only_when_branch_revision_changes(client, monkeypatch):
+    branch = "spam9b-any-region"
+    old_commit, new_commit = "a" * 40, "b" * 40
+    target = "ikoka_nano_nrf_30dbm_repeater_ble_dfu"
+    content = (
+        "[ikoka_nano_nrf]\nextends = nrf52_base\n"
+        "[env:ikoka_nano_nrf_30dbm_repeater]\n"
+        f"[env:{target}]\nextends = env:ikoka_nano_nrf_30dbm_repeater\n"
+    )
+    environments = app_module._variant_environments("ikoka_nano_nrf", content)
+    assert next(e for e in environments if e["id"] == target)["label"] == "Repeater — 30 dBm BLE DFU"
+    old_catalog = [{"id": "ikoka_nano_nrf", "envs": environments[:1]}]
+    new_catalog = [{"id": "ikoka_nano_nrf", "envs": environments}]
+    monkeypatch.setitem(app_module.BRANCH_VARIANT_CACHE, branch, old_catalog)
+    monkeypatch.setitem(app_module.BRANCH_VARIANT_REVISIONS, branch, old_commit)
+    fetched = []
+
+    def discover(selected_branch, commit):
+        fetched.append((selected_branch, commit))
+        return new_catalog
+
+    monkeypatch.setattr(app_module, "_discover_variants", discover)
+    assert app_module._refresh_branch_variants(branch, old_commit) is old_catalog
+    assert fetched == []
+    assert app_module._refresh_branch_variants(branch, new_commit) is new_catalog
+    assert app_module._refresh_branch_variants(branch, new_commit) is new_catalog
+    assert fetched == [(branch, new_commit)]
+    assert app_module.BRANCH_ENV_ARCH_MAP[branch][target] == ARCH_NRF52
