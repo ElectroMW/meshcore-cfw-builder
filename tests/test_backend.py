@@ -930,3 +930,33 @@ def test_queue_slots_follow_submission_order(monkeypatch):
             app_module.builds["second"]["status"] = "cancelled"
             app_module.build_slots_changed.notify_all()
         thread.join(1)
+
+
+def test_hardware_targets_keep_distinct_transmit_power_options():
+    folder = "ikoka_nano_nrf"
+    targets = [f"{folder}_{power}dbm_{role}"
+               for power in (22, 30, 33) for role in ("repeater", "room_server")]
+    content = "[ikoka_nano_nrf]\nextends = nrf52_base\n" + "".join(
+        f"\n[env:{target}]\nextends = ikoka_nano_nrf\n" for target in targets
+    )
+    variants = app_module._variant_environments(folder, content)
+    assert {variant["id"] for variant in variants} == set(targets)
+    assert [variant["label"] for variant in variants if variant["type"] == "repeater"] == [
+        "Repeater — 22 dBm", "Repeater — 30 dBm", "Repeater — 33 dBm",
+    ]
+    assert all(variant["arch"] == ARCH_NRF52 for variant in variants)
+
+
+def test_hardware_targets_keep_radio_and_role_qualifiers():
+    content = """
+[e22]
+extends = esp32_base
+
+[env:Generic_E22_sx1262_repeater]
+[env:Generic_E22_sx1268_repeater]
+[env:Generic_E22_sx1268_repeater_bridge_espnow]
+"""
+    targets = app_module._variant_environments("generic-e22", content)
+    assert {target["label"] for target in targets} == {
+        "Repeater — SX1262", "Repeater — SX1268", "Repeater — SX1268 Bridge Espnow",
+    }

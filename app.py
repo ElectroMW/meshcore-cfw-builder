@@ -240,7 +240,7 @@ def _variant_folder_to_label(name: str) -> str:
     UPPER_WORDS = {
         "sx1262", "sx1268", "sx1276", "ble", "usb", "gps", "nrf", "nrf52",
         "rp2040", "esp32", "stm32", "e22", "ct62", "c3", "c6", "s3", "l1",
-        "v2", "v3", "v4", "m1", "m2", "m3", "m5", "m6",
+        "v2", "v3", "v4", "m1", "m2", "m3", "m5", "m6", "tft", "wsl3", "rs232",
     }
     parts = re.split(r'[-_]', name)
     result = [p.upper() if p.lower() in UPPER_WORDS else p.capitalize() for p in parts if p]
@@ -250,6 +250,57 @@ def _variant_folder_to_label(name: str) -> str:
 def _env_matches_suffix(env_name: str, suffix: str) -> bool:
     """Return True if env_name (possibly with trailing underscore) ends with suffix."""
     return env_name.rstrip('_').lower().endswith(suffix.lower())
+
+
+def _variant_environments(folder: str, content: str) -> list[dict]:
+    """List the PlatformIO targets for each supported firmware role."""
+    groups = {role: [] for _, _, role in ENV_SUFFIXES}
+    folder_prefix = folder.replace("-", "_").casefold()
+
+    for env_id in dict.fromkeys(re.findall(r"^\[env:([^\]]+)\]", content, re.MULTILINE)):
+        name = env_id.rstrip("_")
+        for suffix, label, role in ENV_SUFFIXES:
+            match = re.search(re.escape(suffix) + r"(?=_|$)", name, re.IGNORECASE)
+            if not match:
+                continue
+            before, after = name[:match.start()], name[match.end():].strip("_")
+            if before.replace("-", "_").casefold().startswith(folder_prefix + "_"):
+                before = before[len(folder_prefix) + 1:]
+            qualifier = _variant_folder_to_label("_".join(filter(None, (before, after))))
+            qualifier = re.sub(r"(\d+)dbm\b", r"\1 dBm", qualifier, flags=re.IGNORECASE)
+            groups[role].append((
+                {"id": env_id, "label": label, "type": role, "arch": _detect_env_arch(content, env_id)},
+                qualifier,
+            ))
+            break
+
+    matching = []
+    for group in groups.values():
+        if len(group) > 1:
+            qualifiers = [qualifier for _, qualifier in group]
+            for env, qualifier in group:
+                if qualifiers.count(qualifier) > 1:
+                    qualifier = env["id"]
+                env["label"] += f" — {qualifier}"
+        matching.extend(env for env, _ in group)
+
+    # The synthetic hybrid uses a shared base section. On a board with multiple
+    # repeater or room-server targets, that base can omit hardware-specific settings.
+    repeaters = [env for env, _ in groups["repeater"] if _env_matches_suffix(env["id"], "_repeater")]
+    room_servers = [env for env, _ in groups["room_server"] if _env_matches_suffix(env["id"], "_room_server")]
+    if len(repeaters) == 1 and len(room_servers) == 1 and not groups["repeater_room_hybrid"]:
+        repeater = repeaters[0]
+        hybrid_id = repeater["id"].rstrip("_")[:-len("_repeater")] + "_repeater_room_hybrid"
+        matching.append({
+            "id": hybrid_id,
+            "label": "Repeater + Room Server",
+            "type": "repeater_room_hybrid",
+            "arch": repeater["arch"],
+            "inject": True,
+            "base_section": _find_variant_base_section(content),
+            "repeater_env_id": repeater["id"],
+        })
+    return matching
 
 
 def _detect_arch(content: str) -> str:
@@ -379,50 +430,9 @@ def _discover_variants(branch: str = "main") -> list:
         for folder, content in pool.map(_fetch_variant_ini, args_list):
             if content is None:
                 raise RuntimeError(f"Could not fetch variant configuration for {folder}")
-            all_envs = re.findall(r'\[env:([^\]]+)\]', content)
-            matching = []
-            found_types = set()
-            for suffix, label, type_key in ENV_SUFFIXES:
-                for env in all_envs:
-                    if _env_matches_suffix(env, suffix):
-                        matching.append({"id": env, "label": label, "type": type_key})
-                        found_types.add(type_key)
-                        break
-
-            # Synthesise a hybrid env for variants that have repeater + room_server
-            # but no native repeater_room_hybrid env
-            if ("repeater" in found_types and "room_server" in found_types
-                    and "repeater_room_hybrid" not in found_types):
-                repeater_entry = next(e for e in matching if e["type"] == "repeater")
-                hybrid_id = re.sub(r'_repeater_?$', '_repeater_room_hybrid',
-                                   repeater_entry["id"].rstrip('_'))
-                base_sec  = _find_variant_base_section(content)
-                matching.append({
-                    "id":              hybrid_id,
-                    "label":           "Repeater + Room Server",
-                    "type":            "repeater_room_hybrid",
-                    "inject":          True,
-                    "base_section":    base_sec,
-                    "repeater_env_id": repeater_entry["id"],
-                })
-
+            matching = _variant_environments(folder, content)
             if matching:
-                # Detect arch per-env for real (non-synthetic) envs.
-                for env in matching:
-                    if not env.get("inject"):
-                        env["arch"] = _detect_env_arch(content, env["id"])
-
-                # Synthetic hybrid envs inherit arch from their parent repeater env.
-                for env in matching:
-                    if env.get("inject"):
-                        parent = next(
-                            (e for e in matching if e["id"] == env.get("repeater_env_id")),
-                            None,
-                        )
-                        env["arch"] = parent["arch"] if parent else _detect_arch(content)
-
-                # Variant-level arch: first non-empty env arch (used for the UI dropdown label).
-                variant_arch = next((e["arch"] for e in matching if e["arch"]), "")
+                variant_arch = next((env["arch"] for env in matching if env["arch"]), "")
                 results[folder] = {"envs": matching, "arch": variant_arch}
 
     return [
