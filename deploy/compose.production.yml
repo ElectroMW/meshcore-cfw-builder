@@ -3,7 +3,12 @@ services:
     image: ${MESHCORE_IMAGE:-cfw-builder}
     ports: !override
       - "443:5000"
+    volumes:
+      - /opt/meshcore-flasher/state:/run/meshcore-maintenance
     environment:
+      MESHCORE_MAINTENANCE_LOCK: /run/meshcore-maintenance/builds.lock
+      MESHCORE_BUILD_CACHE_DIR: /root/.platformio/meshcore-results
+      MESHCORE_PIO_OBJECT_CACHE: /root/.platformio/meshcore-objects
       SSL_ADHOC: "true"
       MESHCORE_REPO_URL: https://github.com/ElectroMW/MeshCore.git
     healthcheck:

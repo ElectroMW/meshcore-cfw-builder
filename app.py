@@ -67,40 +67,50 @@ builds_lock = threading.Lock()
 # (same variant, firmware type, branch, and HEAD commit) are served instantly
 # without re-running PlatformIO.  Builds with any custom flags are never
 # written to the cache.
-BUILD_CACHE_DIR = Path(tempfile.gettempdir()) / "meshcore_build_cache"
-BUILD_CACHE_DIR.mkdir(exist_ok=True)
-BUILD_CACHE: dict[str, dict] = {}   # cache_key → {bin_path, zip_path, arch, env_id}
+BUILD_CACHE_DIR = Path(os.environ.get("MESHCORE_BUILD_CACHE_DIR", Path(tempfile.gettempdir()) / "meshcore_build_cache"))
+BUILD_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+BUILD_CACHE: dict[str, dict] = {}
 BUILD_CACHE_LOCK = threading.Lock()
+MAINTENANCE_LOCK_PATH = os.environ.get("MESHCORE_MAINTENANCE_LOCK")
+PIO_OBJECT_CACHE = os.environ.get("MESHCORE_PIO_OBJECT_CACHE")
 
 
-def _clear_startup_caches() -> None:
-    """Clear the firmware build cache and PlatformIO's cache directories on startup.
-
-    Only cache directories are removed — PlatformIO packages and tools are
-    left intact so they do not need to be re-downloaded on every restart.
-    """
-    # 1. Wipe our own firmware binary cache so stale entries don't survive restarts.
-    for entry_dir in BUILD_CACHE_DIR.iterdir():
-        try:
-            if entry_dir.is_dir():
-                shutil.rmtree(str(entry_dir))
-        except (OSError, IOError):
-            pass
-
-    # 2. Clear PlatformIO's registry / board-definition cache.
-    pio_cache = Path.home() / ".platformio" / ".cache"
-    if pio_cache.exists():
-        try:
-            shutil.rmtree(str(pio_cache))
-            pio_cache.mkdir(exist_ok=True)
-        except (OSError, IOError):
-            pass
+def _cached_firmware(key):
+    with BUILD_CACHE_LOCK:
+        cached = BUILD_CACHE.get(key)
+        if cached is None:
+            try:
+                cached = json.loads((BUILD_CACHE_DIR / key / "result.json").read_text())
+            except (OSError, ValueError):
+                return None
+        if not Path(cached["bin_path"]).is_file():
+            return None
+        if cached.get("zip_path") and not Path(cached["zip_path"]).is_file():
+            return None
+        return cached
 
 
-_clear_startup_caches()
+def _save_cached_firmware(key, bin_path, zip_path, arch, env_id):
+    entry = BUILD_CACHE_DIR / key
+    with BUILD_CACHE_LOCK, tempfile.TemporaryDirectory(dir=BUILD_CACHE_DIR) as staging:
+        if (entry / "result.json").exists():
+            return
+        entry.mkdir(exist_ok=True)
+        stage = Path(staging)
+        result = {"arch": arch, "env_id": env_id, "zip_path": None}
+        for field, path in (("bin_path", bin_path), ("zip_path", zip_path)):
+            if path is not None:
+                dest = entry / path.name
+                shutil.copy2(path, stage / path.name)
+                (stage / path.name).replace(dest)
+                result[field] = str(dest)
+        metadata = stage / "result.json"
+        metadata.write_text(json.dumps(result))
+        metadata.replace(entry / metadata.name)
+        BUILD_CACHE[key] = result
 
 
-def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str = "") -> str:
+def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str = "", env_id: str = "") -> str:
     """Return a stable hex digest for a (variant, firmware_type, branch, commit) combination.
 
     Builds that use custom flags are never cached, so flags are not included
@@ -108,7 +118,8 @@ def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str 
     (git ls-remote — no checkout required).
     """
     canonical = json.dumps(
-        {"variant": variant, "firmware_type": firmware_type, "branch": branch, "commit": commit},
+        {"variant": variant, "firmware_type": firmware_type, "branch": branch, "commit": commit,
+         "repo": MESHCORE_REPO_URL, "env": env_id, "format": 1},
         sort_keys=True,
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -672,10 +683,8 @@ def _fix_pio_packages() -> list[str]:
 # ── Build worker ─────────────────────────────────────────────────────────────
 
 def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, custom_flags: dict,
-              branch: str = "main", arch: str = ARCH_ESP32):
+              branch: str = "main", arch: str = ARCH_ESP32, maintenance_lock=None):
     job_dir = BUILDS_DIR / job_id
-    job_dir.mkdir(parents=True, exist_ok=True)
-
     q: queue.Queue = builds[job_id]["log_queue"]
     _semaphore_acquired = False
 
@@ -693,6 +702,7 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
                 builds[job_id]["current_proc"] = proc
 
     try:
+        job_dir.mkdir(parents=True, exist_ok=True)
         # ── Wait for a free build slot ────────────────────────────────────────
         if not build_semaphore.acquire(blocking=False):
             with builds_lock:
@@ -822,8 +832,12 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         pio_cmd = [PIO_EXE, "run", "-e", env_id, "-j", "2"]
         if arch == ARCH_ESP32:
             pio_cmd += ["-t", "mergebin"]
+        pio_env = os.environ.copy()
+        if PIO_OBJECT_CACHE and not custom_flags:
+            pio_env["PLATFORMIO_BUILD_CACHE_DIR"] = PIO_OBJECT_CACHE
         proc = subprocess.Popen(
             pio_cmd,
+            env=pio_env,
             cwd=str(repo_dir),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -835,6 +849,7 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         for line in proc.stdout:
             if is_cancelled():
                 proc.kill()
+                proc.wait()
                 return
             log(line.rstrip())
         proc.wait()
@@ -891,27 +906,11 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         # ── Cache the result so identical requests are served instantly ───────
         # Builds with custom flags are never cached — they are personalised and
         # must not be served to other users.
-        if custom_flags:
-            log("[builder] Custom flags used — build result will not be cached.")
-        else:
-            cache_key = _build_cache_key(variant_folder, env_type, branch, repo_commit)
-            cache_entry_dir = BUILD_CACHE_DIR / cache_key
+        if not custom_flags and repo_commit:
+            key = _build_cache_key(variant_folder, env_type, branch, repo_commit, env_id)
             try:
-                cache_entry_dir.mkdir(exist_ok=True)
-                cached_bin = cache_entry_dir / bin_path.name
-                shutil.copy2(str(bin_path), str(cached_bin))
-                cached_zip = None
-                if zip_path is not None:
-                    cached_zip = cache_entry_dir / zip_path.name
-                    shutil.copy2(str(zip_path), str(cached_zip))
-                with BUILD_CACHE_LOCK:
-                    BUILD_CACHE[cache_key] = {
-                        "bin_path": str(cached_bin),
-                        "zip_path": str(cached_zip) if cached_zip else None,
-                        "arch":     arch,
-                        "env_id":   env_id,
-                    }
-            except (OSError, IOError) as cache_exc:
+                _save_cached_firmware(key, bin_path, zip_path, arch, env_id)
+            except OSError as cache_exc:
                 log(f"[builder] Warning: could not cache build result: {cache_exc}")
 
     except Exception as exc:
@@ -923,6 +922,8 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
     finally:
         if _semaphore_acquired:
             build_semaphore.release()
+        if maintenance_lock is not None:
+            maintenance_lock.close()
         q.put(None)  # sentinel
 
 
@@ -1007,10 +1008,9 @@ def api_build():
     # Builds that use custom flags are never served from cache.
     if not custom_flags:
         commit = _get_branch_head_commit(branch)
-        cache_key = _build_cache_key(variant_folder, env_type, branch, commit)
-        with BUILD_CACHE_LOCK:
-            cached = BUILD_CACHE.get(cache_key)
-        if cached and Path(cached["bin_path"]).exists():
+        cache_key = _build_cache_key(variant_folder, env_type, branch, commit, env_id)
+        cached = _cached_firmware(cache_key) if commit else None
+        if cached:
             job_id = str(uuid.uuid4())
             q: queue.Queue = queue.Queue()
             q.put(f"[cache] Returning cached firmware for {env_id}.")
@@ -1031,6 +1031,18 @@ def api_build():
                 }
             return jsonify({"job_id": job_id})
 
+    maintenance_lock = None
+    if MAINTENANCE_LOCK_PATH:
+        import fcntl
+
+        try:
+            maintenance_lock = open(MAINTENANCE_LOCK_PATH, "rb")
+            fcntl.flock(maintenance_lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            if maintenance_lock is not None:
+                maintenance_lock.close()
+            return jsonify({"error": "Builder maintenance in progress. Please try again shortly."}), 503
+
     job_id = str(uuid.uuid4())
 
     with builds_lock:
@@ -1048,10 +1060,17 @@ def api_build():
 
     t = threading.Thread(
         target=run_build,
-        args=(job_id, env_id, variant_folder, env_type, custom_flags, branch, env_arch),
+        args=(job_id, env_id, variant_folder, env_type, custom_flags, branch, env_arch, maintenance_lock),
         daemon=True,
     )
-    t.start()
+    try:
+        t.start()
+    except RuntimeError:
+        if maintenance_lock is not None:
+            maintenance_lock.close()
+        with builds_lock:
+            builds.pop(job_id, None)
+        raise
 
     return jsonify({"job_id": job_id})
 

@@ -1,5 +1,6 @@
 # ── Stage: runtime ────────────────────────────────────────────────────────────
 FROM python:3.11-slim
+LABEL uk.thebuzzard.meshcore.build-lock="1"
 
 # System dependencies: git (for cloning MeshCore) + build tools required by
 # PlatformIO's ESP32 toolchain download/extraction

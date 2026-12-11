@@ -106,7 +106,7 @@ def client(tmp_path, monkeypatch):
     app_module.VARIANT_READY.set()
 
     # Prevent network calls for branch HEAD commit resolution during tests
-    monkeypatch.setattr(app_module, "_get_branch_head_commit", lambda branch: "")
+    monkeypatch.setattr(app_module, "_get_branch_head_commit", lambda branch: "a" * 40)
 
     with flask_app.test_client() as c:
         yield c

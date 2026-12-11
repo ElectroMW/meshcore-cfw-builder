@@ -423,11 +423,11 @@ class TestBuildCache:
     """
 
     def _prime_cache(self, tmp_path, variant, firmware_type, branch,
-                     arch=ARCH_ESP32, commit=""):
+                     arch=ARCH_ESP32, commit="a" * 40):
         """Create a cache entry for the given parameters and return the cache key."""
         from app import _build_cache_key, BUILD_CACHE, BUILD_CACHE_LOCK
 
-        key = _build_cache_key(variant, firmware_type, branch, commit)
+        key = _build_cache_key(variant, firmware_type, branch, commit, f"{variant}_{firmware_type}")
         cache_dir = tmp_path / "cache" / key
         cache_dir.mkdir(parents=True)
 
@@ -651,9 +651,9 @@ class TestBuildCache:
         assert resp.status_code == 200
         assert thread_started, "Build should start when ls-remote returns no commit"
 
-    @pytest.mark.parametrize("commit", ["", "a" * 40, "f" * 40])
+    @pytest.mark.parametrize("commit", ["a" * 40, "f" * 40])
     def test_cache_hit_parametrized_by_commit(self, client, tmp_path, monkeypatch, commit):
-        """Cache hit works for any commit value (including empty)."""
+        """Cache hit works for a resolved firmware revision."""
         self._prime_cache(tmp_path, "heltec_v3", "repeater", "main", commit=commit)
         monkeypatch.setattr(app_module, "_get_branch_head_commit", lambda branch: commit)
 
@@ -845,3 +845,28 @@ def test_flag_override_adds_to_selected_environment(tmp_path):
     ini.write_text("[env:first]\nbuild_flags =\n  ${board.build_flags}\n\n[env:second]\n")
     set_flag_in_file(ini, "env:first", "BLE_PIN_CODE", "654321")
     assert "  ${board.build_flags}\n  -D BLE_PIN_CODE=654321\n\n[env:second]" in ini.read_text()
+
+
+def test_persistent_firmware_cache_survives_loss_of_memory_index(tmp_path, monkeypatch):
+    monkeypatch.setattr(app_module, "BUILD_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(app_module, "BUILD_CACHE", {})
+    firmware = tmp_path / "firmware.bin"
+    firmware.write_bytes(b"firmware")
+    app_module._save_cached_firmware("test-key", firmware, None, ARCH_ESP32, "test-env")
+    app_module.BUILD_CACHE.clear()
+    firmware.unlink()
+    cached = app_module._cached_firmware("test-key")
+    assert cached["env_id"] == "test-env"
+    from pathlib import Path
+    assert Path(cached["bin_path"]).read_bytes() == b"firmware"
+
+
+def test_deployment_lock_rejects_new_build(client, tmp_path, monkeypatch):
+    fcntl = pytest.importorskip("fcntl")
+    lock_path = tmp_path / "builds.lock"
+    monkeypatch.setattr(app_module, "MAINTENANCE_LOCK_PATH", str(lock_path))
+    with lock_path.open("wb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        response = client.post("/api/build", json={"env": "heltec_v3_repeater", "flags": {"ADVERT_NAME": "Test"}})
+    assert response.status_code == 503
+    assert "maintenance" in response.get_json()["error"].lower()

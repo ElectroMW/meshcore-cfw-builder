@@ -27,7 +27,37 @@ mkdir -p "$release"
 git -C "$source_dir" archive "$revision" | tar -x -C "$release"
 cd "$release"
 compose=(docker compose -p meshcore-cfw-builder -f docker-compose.yml -f deploy/compose.production.yml)
-MESHCORE_IMAGE="$candidate" "${compose[@]}" build firmware-builder
+if ! docker image inspect "$candidate" >/dev/null 2>&1; then
+    MESHCORE_IMAGE="$candidate" "${compose[@]}" build firmware-builder
+fi
+
+# Hold the exclusive lock from the final admission check through replacement.
+state=/opt/meshcore-flasher/state
+install -d -m 0755 "$state"
+exec 8>>"$state/builds.lock"
+if ! flock -n 8; then
+    echo "Builds are queued or running. Deferring $revision."
+    exit 0
+fi
+
+if [[ -n "$previous" ]] && [[ $(docker inspect -f '{{index .Config.Labels "uk.thebuzzard.meshcore.build-lock"}}' meshcore-builder) != 1 ]]; then
+    # The one-time upgrade from the old image needs an admission barrier too.
+    if [[ ${MESHCORE_BOOTSTRAP_BUILD_LOCK:-} != yes ]]; then
+        echo "The running image predates the build lock. Legacy cutover is required."
+        exit 0
+    fi
+    trap 'docker unpause meshcore-builder >/dev/null 2>&1 || true' EXIT
+    docker pause meshcore-builder
+    # The old app has two baseline threads: the server and variant refresher.
+    # Every accepted request and every active or queued build has its own thread.
+    threads=$(docker top meshcore-builder -eLf | awk 'END {print NR-1}')
+    if [[ "$threads" != 2 ]]; then
+        echo "The legacy container has active work. Deferring cutover."
+        exit 0
+    fi
+    docker kill meshcore-builder
+    trap - EXIT
+fi
 if MESHCORE_IMAGE="$candidate" "${compose[@]}" up -d --no-build --wait --wait-timeout 95 firmware-builder; then
     echo "Deployed $revision"
 else
