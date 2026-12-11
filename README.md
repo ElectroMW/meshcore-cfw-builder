@@ -4,6 +4,10 @@ Open the [live MeshCore flasher](https://meshcore-flasher.thebuzzard.uk/) to cho
 
 The builder compiles firmware with PlatformIO, streams build logs, and offers firmware downloads. Supported ESP32 devices can also be flashed from the builder using a Web Serial–capable browser. The builder refreshes its hardware catalog every 15 minutes for `main` and branches opened since startup. It keeps the latest successful catalog if a refresh fails.
 
+### nRF52 DFU
+
+For supported nRF52 boards, build the firmware and download the Intel HEX file. On boards that support a 1200-baud USB reset, **Enter DFU Mode** in Chrome or Edge can reboot the board into its bootloader. Use the board's documented update tool and firmware format to install the update. The builder's ZIP contains the same HEX file, so a tool that requires a bootloader-specific DFU package may need a packaging step first.
+
 ![MeshCore CFW Builder](Screenshot.png)
 
 ## Custom build flags
@@ -39,6 +43,6 @@ For local development, run `pip install -r requirements.txt` and `python app.py`
 
 ## Live deployment
 
-Changes to `main` are deployed after the automated backend and browser tests pass. Releases wait for queued and running firmware builds to finish.
+Changes to `main` are deployed after the automated backend and browser tests pass. Releases wait for queued and running firmware builds to finish. Routine cleanup clears temporary PlatformIO data while the builder is idle and keeps installed toolchains.
 
 Default firmware is cached by source revision and target, and eligible builds can reuse compiled objects. Firmware with custom flags is built separately because those flags can contain credentials. Build job URLs are temporary.

@@ -1,0 +1,9 @@
+[Unit]
+Description=Schedule MeshCore PlatformIO cache cleanup
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

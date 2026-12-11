@@ -1,0 +1,8 @@
+[Unit]
+Description=Clean temporary MeshCore PlatformIO data
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/meshcore-flasher/prune.sh
