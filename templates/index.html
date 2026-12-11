@@ -756,34 +756,44 @@
     document.getElementById('repoLinkText').textContent = repoUrl.replace('https://github.com/', '');
   }
 
+  function addSourceGroup(select, label, options) {
+    if (!options.length) return;
+    const group = document.createElement('optgroup');
+    group.label = label;
+    for (const [value, text] of options) {
+      group.appendChild(new Option(text, value));
+    }
+    select.appendChild(group);
+  }
+
+  async function loadReleaseOptions(select) {
+    try {
+      const response = await fetch('/api/releases');
+      if (!response.ok) return;
+      const data = await response.json();
+      releaseRepoUrl = data.repo_url || '';
+      addSourceGroup(select, 'Official MeshCore releases',
+        (data.releases || []).map(tag => [`release:${tag}`, tag]));
+    } catch { /* Fork branches remain available during an upstream outage. */ }
+  }
+
   async function loadBranches() {
     const sel = document.getElementById('branchSelect');
     try {
       const res = await fetch('/api/branches');
       const data = await res.json();
       const branches = data.branches || [];
-      const releases = (data.releases || []).map(tag => [`release:${tag}`, tag]);
       branchRepoUrl = data.repo_url || '';
-      releaseRepoUrl = data.release_repo_url || '';
       document.getElementById('bbnFirmwareLink').hidden = !branches.includes('spam9b-any-region');
       sel.innerHTML = '';
-      for (const [label, options] of [
-        ['Branches', branches.map(branch => [branch, branch])],
-        ['Official MeshCore releases', releases],
-      ]) {
-        if (!options.length) continue;
-        const group = document.createElement('optgroup');
-        group.label = label;
-        for (const [value, text] of options) {
-          group.appendChild(new Option(text, value));
-        }
-        sel.appendChild(group);
-      }
+      addSourceGroup(sel, 'Branches', branches.map(branch => [branch, branch]));
+      const requested = _getParam('branch');
+      const releaseOptions = loadReleaseOptions(sel);
+      if (requested?.startsWith('release:') || !branches.length) await releaseOptions;
       if (!sel.options.length) {
         sel.innerHTML = '<option value="">No firmware sources found</option>';
         return;
       }
-      const requested = _getParam('branch');
       const preferred = Array.from(sel.options).some(opt => opt.value === requested)
         ? requested
         : (branches.includes('main') ? 'main' : sel.options[0].value);

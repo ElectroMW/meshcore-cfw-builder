@@ -59,7 +59,9 @@ def patch_app_for_ui_tests(tmp_path_factory):
     }}
     app_module.BRANCH_VARIANT_CACHE = {"main": FAKE_VARIANTS}
     app_module.VARIANT_READY.set()
-    yield tmp
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(app_module, "_get_official_releases", lambda: [])
+        yield tmp
 
 
 @pytest.fixture(scope="session")
@@ -371,10 +373,10 @@ class TestResetButton:
 
 def test_official_release_uses_its_own_variant_selection(page, server_url):
     selection = "release:repeater-v1.19.0"
-    page.route("**/api/branches", lambda route: route.fulfill(json={
-        "branches": ["main", "spam9b-any-region"],
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main", "spam9b-any-region"]}))
+    page.route("**/api/releases", lambda route: route.fulfill(json={
         "releases": ["repeater-v1.19.0"],
-        "release_repo_url": "https://github.com/meshcore-dev/MeshCore.git",
+        "repo_url": "https://github.com/meshcore-dev/MeshCore.git",
     }))
 
     def serve_variants(route):
@@ -395,6 +397,9 @@ def test_queue_advances_without_log_stream(page, server_url):
     job = "queue-ui-test"
     status = {"status": "queued", "queue_position": 2}
     page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={
+        "status": "ready", "variants": FAKE_VARIANTS,
+    }))
     page.route("**/api/build", lambda route: route.fulfill(json={"job_id": job}))
     page.route(f"**/api/log/{job}", lambda route: route.abort())
     page.route(f"**/api/status/{job}", lambda route: route.fulfill(json=status))

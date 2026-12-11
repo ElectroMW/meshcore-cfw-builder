@@ -992,8 +992,12 @@ def credits():
 def api_branches():
     """Return the sorted list of branch names for the configured firmware repo."""
     branches = _get_branches(MESHCORE_REPO_URL)
-    return jsonify({"branches": branches, "repo_url": MESHCORE_REPO_URL,
-                    "releases": _get_official_releases(), "release_repo_url": GITHUB_URL})
+    return jsonify({"branches": branches, "repo_url": MESHCORE_REPO_URL})
+
+
+@app.route("/api/releases")
+def api_releases():
+    return jsonify({"releases": _get_official_releases(), "repo_url": GITHUB_URL})
 
 
 @app.route("/api/variants")
