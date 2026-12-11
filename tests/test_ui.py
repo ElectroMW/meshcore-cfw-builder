@@ -60,7 +60,7 @@ def patch_app_for_ui_tests(tmp_path_factory):
     app_module.BRANCH_VARIANT_CACHE = {"main": FAKE_VARIANTS}
     app_module.VARIANT_READY.set()
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(app_module, "_get_official_releases", lambda: [])
+        patch.setattr(app_module, "_get_official_releases", lambda: {})
         yield tmp
 
 
@@ -332,9 +332,10 @@ def test_clear_log_leaves_downloads_and_flash_controls(page, server_url):
 
 def test_official_release_uses_its_own_variant_selection(page, server_url):
     selection = "release:repeater-v1.19.0"
-    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main", "spam9b-any-region"]}))
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main", "spam9b-any-region"], "branch_commits": {"main": "0123456789"}}))
     page.route("**/api/releases", lambda route: route.fulfill(json={
         "releases": ["repeater-v1.19.0"],
+        "release_dates": {"repeater-v1.19.0": "2026-12-05"},
         "repo_url": "https://github.com/meshcore-dev/MeshCore.git",
     }))
 
@@ -345,7 +346,8 @@ def test_official_release_uses_its_own_variant_selection(page, server_url):
     page.route("**/api/variants?*", serve_variants)
     page.goto(server_url + "/?branch=release%3Arepeater-v1.19.0")
     expect(page.locator("#branchSelect")).to_have_value(selection)
-    expect(page.locator("optgroup[label='Official MeshCore releases'] option")).to_have_text("repeater-v1.19.0")
+    expect(page.locator("optgroup[label='Official MeshCore releases'] option")).to_have_text("repeater-v1.19.0 · 2026-12-05")
+    expect(page.locator("#branchSelect option[value=main]")).to_have_text("main · 0123456")
     expect(page.locator("#variantSelect option[value='heltec_v3']")).to_have_count(1)
     expect(page.locator("#repoLink")).to_have_attribute(
         "href", "https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.19.0"

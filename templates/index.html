@@ -826,8 +826,14 @@
     document.getElementById('releaseLoadNote').hidden = !branches.length || releases.length > 0;
 
     sel.replaceChildren();
-    addSourceGroup(sel, 'Branches', branches.map(branch => [branch, branch]));
-    addSourceGroup(sel, 'Official MeshCore releases', releases.map(tag => [`release:${tag}`, tag]));
+    addSourceGroup(sel, 'Branches', branches.map(branch => {
+      const hash = branchData.branch_commits?.[branch]?.slice(0, 7);
+      return [branch, hash ? `${branch} · ${hash}` : branch];
+    }));
+    addSourceGroup(sel, 'Official MeshCore releases', releases.map(tag => {
+      const date = releaseData.release_dates?.[tag];
+      return [`release:${tag}`, date ? `${tag} · ${date}` : tag];
+    }));
     if (!sel.options.length) {
       sel.add(new Option('No firmware sources available', ''));
       return;

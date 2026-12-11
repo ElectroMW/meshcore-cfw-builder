@@ -878,9 +878,9 @@ def test_deployment_lock_rejects_new_build(client, tmp_path, monkeypatch):
 
 def test_official_release_catalog_filters_prereleases(monkeypatch):
     monkeypatch.setattr(app_module, "RELEASES_REFRESH_AT", 0)
-    monkeypatch.setattr(app_module, "RELEASES_CACHE", [])
+    monkeypatch.setattr(app_module, "RELEASES_CACHE", {})
     releases = [
-        {"tag_name": "repeater-v1.19.0", "draft": False, "prerelease": False},
+        {"tag_name": "repeater-v1.19.0", "draft": False, "prerelease": False, "published_at": "2026-12-05T12:00:00Z"},
         {"tag_name": "repeater-v1.20.0-rc1", "draft": False, "prerelease": True},
         {"tag_name": "repeater-v1.20.0", "draft": True, "prerelease": False},
     ]
@@ -890,7 +890,7 @@ def test_official_release_catalog_filters_prereleases(monkeypatch):
         return io.BytesIO(json.dumps(releases).encode())
 
     monkeypatch.setattr(app_module.urllib.request, "urlopen", fetch)
-    assert app_module._get_official_releases() == ["repeater-v1.19.0"]
+    assert app_module._get_official_releases() == {"repeater-v1.19.0": "2026-12-05"}
 
 
 def test_annotated_release_uses_upstream_commit(monkeypatch):

@@ -155,25 +155,28 @@ def _get_branch_head_commit(branch: str) -> str:
 
 
 RELEASES_LOCK = threading.Lock()
-RELEASES_CACHE = []
+RELEASES_CACHE: dict[str, str] = {}
 RELEASES_REFRESH_AT = 0.0
 
 
-def _get_official_releases() -> list[str]:
+def _get_official_releases() -> dict[str, str]:
     """List published stable releases from the original MeshCore repository."""
     global RELEASES_CACHE, RELEASES_REFRESH_AT
     with RELEASES_LOCK:
         if time.monotonic() < RELEASES_REFRESH_AT:
             return RELEASES_CACHE
         try:
-            releases = []
+            releases = {}
             page = 1
             while True:
                 url = f"https://api.github.com/repos/meshcore-dev/MeshCore/releases?per_page=100&page={page}"
                 req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
                 with urllib.request.urlopen(req, timeout=8) as response:
                     entries = json.load(response)
-                releases.extend(item["tag_name"] for item in entries if not item["draft"] and not item["prerelease"])
+                releases.update({
+                    item["tag_name"]: (item.get("published_at") or "")[:10]
+                    for item in entries if not item["draft"] and not item["prerelease"]
+                })
                 if len(entries) < 100:
                     break
                 page += 1
@@ -384,10 +387,6 @@ def _get_branch_heads(repo_url: str) -> dict[str, str]:
     except (subprocess.TimeoutExpired, OSError, ValueError):
         pass
     return {}
-
-
-def _get_branches(repo_url: str) -> list[str]:
-    return sorted(_get_branch_heads(repo_url))
 
 
 def _fetch_variant_ini(args):
@@ -1026,13 +1025,14 @@ def credits():
 @app.route("/api/branches")
 def api_branches():
     """Return the sorted list of branch names for the configured firmware repo."""
-    branches = _get_branches(MESHCORE_REPO_URL)
-    return jsonify({"branches": branches, "repo_url": MESHCORE_REPO_URL})
+    heads = _get_branch_heads(MESHCORE_REPO_URL)
+    return jsonify({"branches": sorted(heads), "branch_commits": heads, "repo_url": MESHCORE_REPO_URL})
 
 
 @app.route("/api/releases")
 def api_releases():
-    return jsonify({"releases": _get_official_releases(), "repo_url": GITHUB_URL})
+    dates = _get_official_releases()
+    return jsonify({"releases": list(dates), "release_dates": dates, "repo_url": GITHUB_URL})
 
 
 @app.route("/api/variants")
