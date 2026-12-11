@@ -496,3 +496,23 @@ def test_bbn_button_and_legacy_link_select_renamed_branch(page, server_url):
     page.select_option("#branchSelect", "main")
     shortcut.click()
     expect(page.locator("#branchSelect")).to_have_value("bbn-brew")
+
+
+@pytest.mark.parametrize("width", [320, 390])
+def test_mobile_source_controls_fit_and_branch_hash_links_to_github(page, server_url, width):
+    branch = "feature/add-default-region-scope-support"
+    commit = "a" * 40
+    page.set_viewport_size({"width": width, "height": 720})
+    page.route("**/api/branches", lambda route: route.fulfill(json={
+        "branches": [branch], "branch_commits": {branch: commit},
+        "repo_url": "https://github.com/ElectroMW/MeshCore.git",
+    }))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": FAKE_VARIANTS}))
+    page.goto(server_url)
+    link = page.locator("#branchHashLink")
+    expect(link).to_have_text("aaaaaaa")
+    expect(link).to_have_attribute("href", f"https://github.com/ElectroMW/MeshCore/tree/{branch}")
+    expect(link).to_have_attribute("target", "_blank")
+    expect(link).to_have_attribute("title", f"Open {branch} on GitHub in a new tab · {commit}")
+    expect(page.locator("#branchSelect")).to_have_value(branch)
+    assert page.evaluate("document.documentElement.scrollWidth") == width
