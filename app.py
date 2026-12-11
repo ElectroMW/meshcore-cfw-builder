@@ -895,14 +895,6 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
                 zf.write(str(bin_path), bin_path.name)
             log(f"[builder] ✓ DFU zip created: {zip_path.name}")
 
-        with builds_lock:
-            builds[job_id]["status"] = "done"
-            builds[job_id]["bin_path"] = str(bin_path)
-            if zip_path is not None:
-                builds[job_id]["zip_path"] = str(zip_path)
-
-        log(f"[builder] ✓ Build complete! {bin_path.name}")
-
         # ── Cache the result so identical requests are served instantly ───────
         # Builds with custom flags are never cached — they are personalised and
         # must not be served to other users.
@@ -912,6 +904,14 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
                 _save_cached_firmware(key, bin_path, zip_path, arch, env_id)
             except OSError as cache_exc:
                 log(f"[builder] Warning: could not cache build result: {cache_exc}")
+
+        with builds_lock:
+            builds[job_id]["status"] = "done"
+            builds[job_id]["bin_path"] = str(bin_path)
+            if zip_path is not None:
+                builds[job_id]["zip_path"] = str(zip_path)
+
+        log(f"[builder] ✓ Build complete! {bin_path.name}")
 
     except Exception as exc:
         if not is_cancelled():
