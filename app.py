@@ -20,6 +20,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify, send_file, Response, stream_with_context
+from werkzeug.serving import ThreadedWSGIServer, generate_adhoc_ssl_context, load_ssl_context
 
 import logging
 logging.getLogger('werkzeug').setLevel(logging.ERROR)  # no per-request logs
@@ -308,10 +309,16 @@ def _discover_variants(branch: str = "main") -> list:
     if gh is None:
         raise ValueError(f"MESHCORE_REPO_URL is not a recognised GitHub HTTPS URL: {MESHCORE_REPO_URL!r}")
     owner, repo = gh
-    tree_url = f"https://api.github.com/repos/{owner}/{repo}/git/trees/{branch}?recursive=1"
+    commit = _get_branch_head_commit(branch)
+    if not commit:
+        raise RuntimeError(f"Could not resolve firmware branch {branch!r}")
+    tree_url = f"https://api.github.com/repos/{owner}/{repo}/git/trees/{commit}?recursive=1"
     req = urllib.request.Request(tree_url, headers={"User-Agent": "MeshCore-Builder/1.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
         tree = json.loads(resp.read())
+
+    if tree.get("truncated"):
+        raise RuntimeError("GitHub returned an incomplete variant tree")
 
     folders = [
         item["path"].split('/')[1]
@@ -320,11 +327,11 @@ def _discover_variants(branch: str = "main") -> list:
     ]
 
     results = {}
-    args_list = [(folder, owner, repo, branch) for folder in folders]
+    args_list = [(folder, owner, repo, commit) for folder in folders]
     with ThreadPoolExecutor(max_workers=12) as pool:
         for folder, content in pool.map(_fetch_variant_ini, args_list):
-            if not content:
-                continue
+            if content is None:
+                raise RuntimeError(f"Could not fetch variant configuration for {folder}")
             all_envs = re.findall(r'\[env:([^\]]+)\]', content)
             matching = []
             found_types = set()
@@ -382,7 +389,7 @@ def _discover_variants(branch: str = "main") -> list:
     ]
 
 
-VARIANT_REFRESH_INTERVAL = 3600  # seconds between background refreshes
+VARIANT_REFRESH_INTERVAL = 900  # seconds between background refreshes
 
 _DEFAULT_BRANCH = "main"   # updated to first branch in the repo list once branches are known
 
@@ -424,22 +431,18 @@ def _update_branch_cache(branch: str, data: list):
 
 
 def _load_variants_background():
-    global VARIANT_CACHE, _DEFAULT_BRANCH
-    first_run = True
     while True:
-        try:
-            data = _discover_variants(branch=_DEFAULT_BRANCH)
-        except Exception as exc:
-            app.logger.error(f"Variant discovery failed: {exc}")
-            data = None  # keep existing cache on failure
-
-        if data is not None:
-            _update_branch_cache(_DEFAULT_BRANCH, data)
-            if first_run:
-                VARIANT_READY.set()
-                first_run = False
-
-        time.sleep(VARIANT_REFRESH_INTERVAL)
+        with VARIANT_CACHE_LOCK:
+            branches = dict.fromkeys((_DEFAULT_BRANCH, *BRANCH_VARIANT_CACHE))
+        for branch in branches:
+            try:
+                data = _discover_variants(branch=branch)
+                _update_branch_cache(branch, data)
+                if branch == _DEFAULT_BRANCH:
+                    VARIANT_READY.set()
+            except Exception as exc:
+                app.logger.warning("Variant refresh for %r failed: %s", branch, exc)
+        time.sleep(VARIANT_REFRESH_INTERVAL if VARIANT_READY.is_set() else 60)
 
 
 threading.Thread(target=_load_variants_background, daemon=True).start()
@@ -496,41 +499,23 @@ def set_flag_in_file(filepath: Path, section: str, flag_key: str, raw_value: str
     """
     content = filepath.read_text(encoding="utf-8")
 
-    # Match -D FLAG_KEY=<anything to end of line, excluding trailing whitespace/comment>
-    # This handles both  -D PIN=46  and  -D NAME='"hello world"'
-    pattern = re.compile(r'-D\s+' + re.escape(flag_key) + r'=[^\n]*')
-
-    if pattern.search(content):
-        new_content = pattern.sub(
-            lambda m: f"-D {flag_key}={raw_value}",
-            content
-        )
-        filepath.write_text(new_content, encoding="utf-8")
+    header = re.search(r"(?m)^\[" + re.escape(section) + r"\][ \t]*$", content)
+    if not header:
         return
-
-    # Not found – append inside the correct [section]'s build_flags block
-    sec_pattern = re.compile(
-        r'(\[' + re.escape(section) + r'\][^\[]*?)'
-        r'(build_flags\s*=[^\n]*((\n[ \t]+[^\n]+)*))',
-        re.DOTALL
-    )
-
-    def appender(m):
-        return m.group(1) + m.group(2).rstrip() + f"\n  -D {flag_key}={raw_value}"
-
-    new_content, n = sec_pattern.subn(appender, content)
-    if n:
-        filepath.write_text(new_content, encoding="utf-8")
-        return
-
-    # Last resort: add a build_flags key to the section
-    sec_header = re.compile(r'(\[' + re.escape(section) + r'\]\n)')
-    new_content, n = sec_header.subn(
-        lambda m: m.group(1) + f"build_flags =\n  -D {flag_key}={raw_value}\n",
-        content
-    )
-    if n:
-        filepath.write_text(new_content, encoding="utf-8")
+    following = re.search(r"(?m)^\[", content[header.end():])
+    end = header.end() + following.start() if following else len(content)
+    body = content[header.end():end]
+    flags = re.search(r"(?m)^build_flags[ \t]*=[^\n]*(?:\n[ \t]+[^\n]*)*", body)
+    definition = f"-D {flag_key}={raw_value}"
+    if flags:
+        existing = re.compile(r"-D[ \t]+" + re.escape(flag_key) + r"=[^\n]*")
+        block, replacements = existing.subn(lambda _: definition, flags.group())
+        if not replacements:
+            block += "\n  " + definition
+        body = body[:flags.start()] + block + body[flags.end():]
+    else:
+        body = "\nbuild_flags = ${env.build_flags}\n  " + definition + "\n" + body
+    filepath.write_text(content[:header.end()] + body + content[end:], encoding="utf-8")
 
 
 def _find_variant_base_section(content: str) -> str:
@@ -1325,6 +1310,21 @@ def api_firmware(job_id: str):
     return resp
 
 
+class ThreadedTLSServer(ThreadedWSGIServer):
+    def process_request_thread(self, client, address):
+        # Keep slow TLS handshakes off the accept loop so other clients can connect.
+        try:
+            with self.ssl_context.wrap_socket(
+                client, server_side=True, do_handshake_on_connect=False
+            ) as tls_client:
+                tls_client.settimeout(10)
+                tls_client.do_handshake()
+                tls_client.settimeout(None)
+                super().process_request_thread(tls_client, address)
+        except OSError:
+            client.close()
+
+
 if __name__ == "__main__":
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", 5000))
@@ -1337,14 +1337,19 @@ if __name__ == "__main__":
     ssl_cert = os.environ.get("SSL_CERT", "").strip()
     ssl_key  = os.environ.get("SSL_KEY",  "").strip()
     if ssl_cert and ssl_key:
-        ssl_context = (ssl_cert, ssl_key)
+        ssl_context = load_ssl_context(ssl_cert, ssl_key)
     elif os.environ.get("SSL_ADHOC", "true").strip().lower() in ("0", "false", "no"):
         ssl_context = None  # HTTPS explicitly disabled
     else:
-        ssl_context = "adhoc"
+        ssl_context = generate_adhoc_ssl_context()
 
     url_scheme = "https" if ssl_context else "http"
     print(f"Using pio: {PIO_EXE}")
     print(f"Build temp dir: {BUILDS_DIR}")
     print(f"Listening on {url_scheme}://{host}:{port}")
-    app.run(host=host, port=port, debug=False, ssl_context=ssl_context)
+    if ssl_context is None:
+        app.run(host=host, port=port, debug=False)
+    else:
+        server = ThreadedTLSServer(host, port, app)
+        server.ssl_context = ssl_context
+        server.serve_forever()

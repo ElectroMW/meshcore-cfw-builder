@@ -1,0 +1,14 @@
+services:
+  firmware-builder:
+    image: ${MESHCORE_IMAGE:-cfw-builder}
+    ports: !override
+      - "443:5000"
+    environment:
+      SSL_ADHOC: "true"
+      MESHCORE_REPO_URL: https://github.com/ElectroMW/MeshCore.git
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--insecure", "--max-time", "5", "--output", "/dev/null", "https://127.0.0.1:5000/"]
+      interval: 20s
+      timeout: 7s
+      retries: 3
+      start_period: 15s

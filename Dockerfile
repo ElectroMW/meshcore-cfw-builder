@@ -21,6 +21,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy application source
 COPY app.py .
 COPY templates/ templates/
+COPY extra_examples/ extra_examples/
 
 # The .platformio cache (toolchain downloads ~400 MB) is kept in a Docker
 # volume so it survives container restarts and is shared between rebuilds.

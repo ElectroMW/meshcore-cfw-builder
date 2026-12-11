@@ -1,64 +1,44 @@
 # MeshCore CFW Builder
 
-![alt text](https://github.com/christian45410/meshcore-cfw-builder/blob/main/Screenshot.png)
+Open the [live MeshCore flasher](https://meshcore-flasher.thebuzzard.uk/) to choose a [firmware branch](https://github.com/ElectroMW/MeshCore), board, and firmware type. **BBN Firmware** selects `spam9b-any-region` when that branch is available.
 
-A web-based firmware builder for [MeshCore](https://github.com/meshcore-dev/MeshCore). Select your board, firmware type, and custom flags — get a compiled `.bin` back.
+The builder compiles firmware with PlatformIO, streams build logs, and offers firmware downloads. Supported ESP32 devices can also be flashed from the builder using a Web Serial–capable browser. The builder refreshes its hardware catalog every 15 minutes for `main` and branches opened since startup. It keeps the latest successful catalog if a refresh fails.
 
-Demo: [https://meshcorecfw.lunars.cloud/](https://meshcorecfw.lunars.cloud)
+![MeshCore CFW Builder](Screenshot.png)
 
-DockerHub: [https://hub.docker.com/r/christian45410/meshcore-cfw-builder](https://hub.docker.com/r/christian45410/meshcore-cfw-builder)
+## Custom build flags
 
-## What it does
+The form shows flags for the selected firmware type. Empty fields leave firmware defaults in place.
 
-- Clones the latest MeshCore source from GitHub
-- Lets you pick a board variant and firmware type (Repeater, Room Server, Companion Radio, etc.)
-- Applies custom build flags
-- Compiles via PlatformIO and streams logs live
-- Serves the merged `.bin` for download
+| Firmware type | Flags |
+| --- | --- |
+| Repeater, Room Server, and hybrid | `ADVERT_NAME`, `ADVERT_LAT`, `ADVERT_LON`, `ADMIN_PASSWORD` |
+| Room Server and hybrid | `ROOM_PASSWORD` |
+| BLE Companion | `BLE_PIN_CODE` |
+| Wi-Fi Companion | `WIFI_SSID`, `WIFI_PWD` |
 
-## Stack
-
-- Python / Flask
-- PlatformIO
-- Docker
+Firmware may prefer settings saved on the device over compile-time defaults. In particular, some display-equipped companions use `123456` to request a random BLE PIN when no PIN is saved.
 
 ## Run with Docker
 
-```bash
-docker compose up -d
+```sh
+docker compose up -d --build
 ```
 
-Then open [http://localhost:5000](http://localhost:5000).
+Open [https://localhost:5000](https://localhost:5000). The default certificate is self-signed. PlatformIO downloads are cached in the named `pio-cache` volume.
 
-PlatformIO packages are cached in a named Docker volume (`pio-cache`) so subsequent builds are fast.
-
-### Environment variables
-
-| Variable | Default | Description |
-|---|---|---|
-| `HOST` | `0.0.0.0` | Bind address |
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` in Docker | Listen address |
 | `PORT` | `5000` | Listen port |
-| `MESHCORE_REPO_URL` | `https://github.com/meshcore-dev/MeshCore.git` | Firmware source repository (must be a public GitHub HTTPS URL). Override to point at a fork. |
+| `MESHCORE_REPO_URL` | `https://github.com/meshcore-dev/MeshCore.git` | Public GitHub firmware source repository. The live deployment uses ElectroMW/MeshCore. |
+| `SSL_ADHOC` | `true` | Set to `false` for plain HTTP. |
+| `SSL_CERT` and `SSL_KEY` | Unset | Certificate and key paths for HTTPS. |
 
-To use a custom fork:
+For local development, run `pip install -r requirements.txt` and `python app.py`. The app allows two concurrent builds and keeps build artifacts in a temporary directory.
 
-```bash
-docker run -e MESHCORE_REPO_URL=https://github.com/myfork/MeshCore.git \
-           -p 5000:5000 christian45410/meshcore-cfw-builder
-```
+## Live deployment
 
-The branch selector in the UI will list all branches of the configured repository so you can build from any branch.
+The GitHub Actions **Tests** workflow runs backend and browser tests. A VPS systemd timer checks `main` every two minutes and deploys its exact commit after those checks pass. The server builds an image tagged with the commit SHA, waits for the new container's HTTPS health check, and rolls back to the previous image if startup fails. A separate timer restarts the container if Docker marks it unhealthy after three failed checks.
 
-## Run locally (dev)
-
-```bash
-pip install -r requirements.txt
-python app.py
-```
-
-> Requires PlatformIO to be installed and on your PATH.
-
-## Notes
-
-- Max 2 concurrent builds by default (`MAX_CONCURRENT_BUILDS` in `app.py`)
-- Build artifacts are stored in a temp directory and cleaned up on restart
+The production Compose configuration and systemd units are in [deploy/](deploy/). On the VPS the scripts are installed under `/opt/meshcore-flasher`, and the timers are named `meshcore-flasher-release.timer` and `meshcore-flasher-watchdog.timer`. The production Compose project keeps using the same PlatformIO cache volume across releases.

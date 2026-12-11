@@ -547,6 +547,7 @@
         <select id="branchSelect" onchange="onBranchChange(this.value)">
           <option value="">Loading branches…</option>
         </select>
+        <a id="bbnFirmwareLink" href="?branch=spam9b-any-region" hidden>BBN Firmware</a>
       </div>
       <div class="field" id="variantField">
         <label>Hardware variant</label>
@@ -747,6 +748,7 @@
       const res  = await fetch('/api/branches');
       const data = await res.json();
       const branches = data.branches || [];
+      document.getElementById('bbnFirmwareLink').hidden = !branches.includes('spam9b-any-region');
       if (data.repo_url) {
         const repoLink = document.getElementById('repoLink');
         const repoUrl  = data.repo_url.replace(/\.git$/, '');

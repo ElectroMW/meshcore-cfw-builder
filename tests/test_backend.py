@@ -821,3 +821,27 @@ class TestRoomServerCheckRemoved:
         files = data.get("files", {})
         assert "examples/simple_repeater_room_server" not in files
 
+
+
+def test_flag_override_only_changes_selected_environment(tmp_path):
+    from app import set_flag_in_file
+
+    ini = tmp_path / "platformio.ini"
+    ini.write_text(
+        "[board]\nbuild_flags = -D COMMON=1\n\n"
+        "[env:first]\nbuild_flags = ${board.build_flags}\n  -D ADVERT_LAT=0.0\n\n"
+        "[env:second]\nbuild_flags = ${board.build_flags}\n  -D ADVERT_LAT=1.0\n"
+    )
+    set_flag_in_file(ini, "env:second", "ADVERT_LAT", "2.0")
+    content = ini.read_text()
+    assert "[env:first]\nbuild_flags = ${board.build_flags}\n  -D ADVERT_LAT=0.0" in content
+    assert "[env:second]\nbuild_flags = ${board.build_flags}\n  -D ADVERT_LAT=2.0" in content
+
+
+def test_flag_override_adds_to_selected_environment(tmp_path):
+    from app import set_flag_in_file
+
+    ini = tmp_path / "platformio.ini"
+    ini.write_text("[env:first]\nbuild_flags =\n  ${board.build_flags}\n\n[env:second]\n")
+    set_flag_in_file(ini, "env:first", "BLE_PIN_CODE", "654321")
+    assert "  ${board.build_flags}\n  -D BLE_PIN_CODE=654321\n\n[env:second]" in ini.read_text()
