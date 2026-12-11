@@ -794,7 +794,14 @@
         sel.innerHTML = '<option value="">No firmware sources found</option>';
         return;
       }
-      const preferred = Array.from(sel.options).some(opt => opt.value === requested)
+      const requestedExists = Array.from(sel.options).some(opt => opt.value === requested);
+      if (requested?.startsWith('release:') && !requestedExists) {
+        const unavailable = new Option('Requested release unavailable', '', true, true);
+        unavailable.disabled = true;
+        sel.prepend(unavailable);
+        return;
+      }
+      const preferred = requestedExists
         ? requested
         : (branches.includes('main') ? 'main' : sel.options[0].value);
       sel.value = preferred;
@@ -825,9 +832,11 @@
       for (let attempt = 0; attempt < 30; attempt++) {
         const res = await fetch(`/api/variants?branch=${encodeURIComponent(branch)}`);
         data = await res.json();
+        if (branch !== currentBranch) return;
         if (data.status === 'ready') break;
         if (data.status === 'error') throw new Error(data.error || 'Failed to discover variants for the selected branch');
         await new Promise(r => setTimeout(r, 2000));
+        if (branch !== currentBranch) return;
         if (attempt === 0) sel.options[0].textContent = 'Discovering variants…';
       }
       allVariants = data.variants || [];
@@ -849,7 +858,7 @@
         onVariantChange(paramVariant);
       }
     } catch (e) {
-      sel.innerHTML = '<option value="">Failed to load variants</option>';
+      if (branch === currentBranch) sel.innerHTML = '<option value="">Failed to load variants</option>';
     }
   }
 
