@@ -9,6 +9,7 @@ import os
 import re
 import json
 import uuid
+import zipfile
 import shutil
 import subprocess
 import threading
@@ -120,7 +121,7 @@ def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str 
     """
     canonical = json.dumps(
         {"variant": variant, "firmware_type": firmware_type, "branch": branch, "commit": commit,
-         "repo": _firmware_source(branch)[0], "env": env_id, "format": 2 if arch == ARCH_NRF52 else 1},
+         "repo": _firmware_source(branch)[0], "env": env_id, "format": 2 if arch in (ARCH_NRF52, ARCH_RP2040) else 1},
         sort_keys=True,
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -758,6 +759,40 @@ def _wait_for_build_slot(job_id: str) -> bool:
         return False
 
 
+def _firmware_artifacts(build_dir: Path, arch: str) -> tuple[Path, Path | None]:
+    if arch == ARCH_ESP32:
+        expected, pattern = "firmware-merged.bin", "*merged*.bin"
+    elif arch == ARCH_NRF52:
+        expected, pattern = "firmware.hex", "*.hex"
+    else:
+        expected, pattern = "firmware.bin", "*.bin"
+
+    firmware = build_dir / expected
+    uf2 = build_dir / "firmware.uf2"
+    if arch == ARCH_RP2040 and uf2.is_file():
+        firmware = uf2
+    elif not firmware.is_file():
+        firmware = next(iter(sorted(build_dir.glob(pattern))), None)
+        if firmware is None:
+            raise RuntimeError(f"Build produced no {expected} artifact.")
+
+    package = build_dir / "firmware.zip"
+    if arch != ARCH_NRF52 or not package.is_file():
+        return firmware, None
+    try:
+        with zipfile.ZipFile(package) as archive:
+            application = json.loads(archive.read("manifest.json"))["manifest"]["application"]
+            for field, extension in (("bin_file", ".bin"), ("dat_file", ".dat")):
+                filename = application[field]
+                if not filename.endswith(extension) or not archive.getinfo(filename).file_size:
+                    raise ValueError(f"Invalid DFU {field}")
+            if archive.testzip() is not None:
+                raise ValueError("DFU ZIP has a damaged member")
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, zipfile.BadZipFile) as exc:
+        raise RuntimeError("PlatformIO generated an invalid nRF52 DFU ZIP.") from exc
+    return firmware, package
+
+
 def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, custom_flags: dict,
               branch: str = "main", arch: str = ARCH_ESP32, maintenance_lock=None):
     job_dir = BUILDS_DIR / job_id
@@ -930,42 +965,12 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         if proc.returncode != 0:
             raise RuntimeError(f"PlatformIO build failed (exit {proc.returncode})")
 
-        # 5. Find output firmware file
         build_dir = repo_dir / ".pio" / "build" / env_id
-        if arch == ARCH_NRF52:
-            # nRF52 produces a .hex file (no mergebin step)
-            bin_path = build_dir / "firmware.hex"
-            if not bin_path.exists():
-                matches = list(build_dir.glob("*.hex"))
-                if not matches:
-                    raise RuntimeError("Build succeeded but firmware .hex not found.")
-                bin_path = matches[0]
-        elif arch == ARCH_ESP32:
-            bin_path = build_dir / "firmware-merged.bin"
-            if not bin_path.exists():
-                # fallback - look for any merged bin
-                matches = list(build_dir.glob("*merged*.bin"))
-                if not matches:
-                    raise RuntimeError("Build succeeded but merged .bin not found.")
-                bin_path = matches[0]
-        else:
-            # RP2040, STM32, and other architectures: plain firmware.bin (no mergebin step)
-            bin_path = build_dir / "firmware.bin"
-            if not bin_path.exists():
-                matches = list(build_dir.glob("*.bin"))
-                if not matches:
-                    raise RuntimeError("Build succeeded but firmware .bin not found.")
-                bin_path = matches[0]
-
-        # PlatformIO packages the selected board's application and DFU metadata.
-        zip_path = None
-        if arch == ARCH_NRF52:
-            generated_zip = build_dir / "firmware.zip"
-            if generated_zip.is_file():
-                zip_path = generated_zip
-                log(f"[builder] ✓ PlatformIO DFU package available: {zip_path.name}")
-            else:
-                log("[builder] No PlatformIO DFU package generated. The HEX download is available.")
+        bin_path, zip_path = _firmware_artifacts(build_dir, arch)
+        if zip_path is not None:
+            log(f"[builder] ✓ PlatformIO DFU package available: {zip_path.name}")
+        elif arch == ARCH_NRF52:
+            log("[builder] No PlatformIO DFU package generated. The HEX download is available.")
 
         # ── Cache the result so identical requests are served instantly ───────
         # Builds with custom flags are never cached — they are personalised and
@@ -1256,16 +1261,16 @@ def api_status(job_id: str):
         return jsonify({
             "status":         job["status"],
             "error":          job["error"],
-            "filename":       _env_filename(env_id, job.get("arch", ARCH_ESP32)),
+            "filename":       _env_filename(env_id, job.get("arch", ARCH_ESP32), job.get("bin_path")),
             "has_zip":        has_zip,
             "zip_filename":   f"meshcore_{env_id}.zip" if has_zip else None,
             "queue_position": queue_position,
         })
 
 
-def _env_filename(env_id: str, arch: str = ARCH_ESP32) -> str:
-    """Generate a download filename from env_id, using the correct extension for the arch."""
-    ext = ".hex" if arch == ARCH_NRF52 else ".bin"
+def _env_filename(env_id: str, arch: str = ARCH_ESP32, path: str | None = None) -> str:
+    """Use the generated artifact suffix when the build has finished."""
+    ext = Path(path).suffix if path else (".hex" if arch == ARCH_NRF52 else ".bin")
     return f"meshcore_{env_id}{ext}"
 
 
@@ -1292,7 +1297,7 @@ def api_download(job_id: str):
 
     bin_path = Path(job["bin_path"])
     env_id = job.get("env_id", "")
-    download_name = _env_filename(env_id, job.get("arch", ARCH_ESP32))
+    download_name = _env_filename(env_id, job.get("arch", ARCH_ESP32), job.get("bin_path"))
 
     # Read binary into memory so we can clean up the temp dir immediately
     bin_data = bin_path.read_bytes()

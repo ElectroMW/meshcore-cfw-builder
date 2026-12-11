@@ -1003,3 +1003,47 @@ def test_dfu_cache_key_skips_legacy_hex_wrappers():
 def test_esp32c6_base_uses_esp32_build_architecture():
     ini = "[board]\nextends = esp32c6_base\n[env:board_repeater]\nextends = board\n"
     assert app_module._variant_environments("board", ini)[0]["arch"] == ARCH_ESP32
+
+
+@pytest.mark.parametrize("arch, files, expected", [
+    (ARCH_ESP32, ("firmware.bin", "firmware-merged.bin"), "firmware-merged.bin"),
+    (ARCH_NRF52, ("firmware.hex",), "firmware.hex"),
+    ("rp2040", ("firmware.bin", "firmware.uf2"), "firmware.uf2"),
+    ("rp2040", ("firmware.bin",), "firmware.bin"),
+    ("stm32", ("firmware.bin", "firmware.elf"), "firmware.bin"),
+])
+def test_native_firmware_artifact_is_downloaded_with_its_actual_extension(client, tmp_path, arch, files, expected):
+    for name in files:
+        (tmp_path / name).write_bytes(name.encode())
+    artifact, package = app_module._firmware_artifacts(tmp_path, arch)
+    assert artifact.name == expected
+    assert package is None
+    job_id = "native-artifact"
+    app_module.builds[job_id] = {
+        "status": "done", "error": None, "env_id": "board", "arch": arch,
+        "bin_path": str(artifact),
+    }
+    status = client.get(f"/api/status/{job_id}").get_json()
+    assert status["filename"] == f"meshcore_board{artifact.suffix}"
+    assert not status["has_zip"]
+    response = client.get(f"/api/download/{job_id}")
+    assert status["filename"] in response.headers["Content-Disposition"]
+    assert response.data == expected.encode()
+
+
+def test_dfu_artifact_preserves_platformio_archive_and_rejects_hex_wrapper(tmp_path):
+    (tmp_path / "firmware.hex").write_bytes(b":00000001FF\n")
+    package = tmp_path / "firmware.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("firmware.hex", ":00000001FF\n")
+    with pytest.raises(RuntimeError, match="invalid nRF52 DFU ZIP"):
+        app_module._firmware_artifacts(tmp_path, ARCH_NRF52)
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("manifest.json", json.dumps({
+            "manifest": {"application": {"bin_file": "firmware.bin", "dat_file": "firmware.dat"}},
+        }))
+        archive.writestr("firmware.bin", b"application")
+        archive.writestr("firmware.dat", b"init packet")
+    original = package.read_bytes()
+    assert app_module._firmware_artifacts(tmp_path, ARCH_NRF52) == (tmp_path / "firmware.hex", package)
+    assert package.read_bytes() == original
