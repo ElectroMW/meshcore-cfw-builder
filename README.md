@@ -1,6 +1,6 @@
 # MeshCore CFW Builder
 
-Open the [live MeshCore flasher](https://meshcore-flasher.thebuzzard.uk/) to choose a [firmware branch](https://github.com/ElectroMW/MeshCore), board, and firmware type. **BBN Firmware** selects `spam9b-any-region` when that branch is available.
+Open the [live MeshCore flasher](https://meshcore-flasher.thebuzzard.uk/) to choose a [firmware branch](https://github.com/ElectroMW/MeshCore), board, and firmware type. **BBN Firmware** selects `spam9b-any-region` when that branch is available. The same selector lists published stable [MeshCore releases](https://github.com/meshcore-dev/MeshCore/releases) from the upstream repository. Selecting a release builds from its tagged source and loads the hardware targets available at that version.
 
 The builder compiles firmware with PlatformIO, streams build logs, and offers firmware downloads. Supported ESP32 devices can also be flashed from the builder using a Web Serial–capable browser. The builder refreshes its hardware catalog every 15 minutes for `main` and branches opened since startup. It keeps the latest successful catalog if a refresh fails.
 

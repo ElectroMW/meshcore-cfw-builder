@@ -870,3 +870,63 @@ def test_deployment_lock_rejects_new_build(client, tmp_path, monkeypatch):
         response = client.post("/api/build", json={"env": "heltec_v3_repeater", "flags": {"ADVERT_NAME": "Test"}})
     assert response.status_code == 503
     assert "maintenance" in response.get_json()["error"].lower()
+
+
+def test_official_release_catalog_filters_prereleases(monkeypatch):
+    monkeypatch.setattr(app_module, "RELEASES_REFRESH_AT", 0)
+    monkeypatch.setattr(app_module, "RELEASES_CACHE", [])
+    releases = [
+        {"tag_name": "repeater-v1.19.0", "draft": False, "prerelease": False},
+        {"tag_name": "repeater-v1.20.0-rc1", "draft": False, "prerelease": True},
+        {"tag_name": "repeater-v1.20.0", "draft": True, "prerelease": False},
+    ]
+
+    def fetch(request, **kwargs):
+        assert request.full_url.startswith("https://api.github.com/repos/meshcore-dev/MeshCore/releases?")
+        return io.BytesIO(json.dumps(releases).encode())
+
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", fetch)
+    assert app_module._get_official_releases() == ["repeater-v1.19.0"]
+
+
+def test_annotated_release_uses_upstream_commit(monkeypatch):
+    import subprocess
+
+    ref = "refs/tags/repeater-v1.19.0"
+
+    def ls_remote(args, **kwargs):
+        assert args == ["git", "ls-remote", app_module.GITHUB_URL, ref, ref + "^{}"]
+        return subprocess.CompletedProcess(args, 0, "a" * 40 + f"\t{ref}\n" + "b" * 40 + f"\t{ref}^{{}}\n")
+
+    monkeypatch.setattr(app_module.subprocess, "run", ls_remote)
+    assert app_module._get_branch_head_commit("release:repeater-v1.19.0") == "b" * 40
+
+
+def test_queue_slots_follow_submission_order(monkeypatch):
+    import threading
+
+    monkeypatch.setattr(app_module, "builds", {"first": {"status": "queued"}, "second": {"status": "queued"}})
+    monkeypatch.setattr(app_module, "build_semaphore", threading.Semaphore(1))
+    attempted = threading.Event()
+    acquired = threading.Event()
+
+    def wait_second():
+        attempted.set()
+        if app_module._wait_for_build_slot("second"):
+            acquired.set()
+
+    thread = threading.Thread(target=wait_second, daemon=True)
+    thread.start()
+    try:
+        assert attempted.wait(1)
+        assert app_module._wait_for_build_slot("first")
+        assert not acquired.is_set()
+        with app_module.build_slots_changed:
+            app_module.build_semaphore.release()
+            app_module.build_slots_changed.notify_all()
+        assert acquired.wait(1)
+    finally:
+        with app_module.build_slots_changed:
+            app_module.builds["second"]["status"] = "cancelled"
+            app_module.build_slots_changed.notify_all()
+        thread.join(1)

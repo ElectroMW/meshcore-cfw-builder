@@ -543,9 +543,9 @@
     <div class="card">
       <div class="card-title">1 · Select Hardware</div>
       <div class="field" id="branchField">
-        <label>Branch</label>
+        <label for="branchSelect">Branch or release</label>
         <select id="branchSelect" onchange="onBranchChange(this.value)">
-          <option value="">Loading branches…</option>
+          <option value="">Loading firmware sources…</option>
         </select>
         <a id="bbnFirmwareLink" href="?branch=spam9b-any-region" hidden>BBN Firmware</a>
       </div>
@@ -589,7 +589,7 @@
     <div class="card">
         <div class="log-header">
           <div class="card-title" style="margin-bottom:0">Build Log</div>
-          <span class="status-badge status-idle" id="statusBadge">Idle</span>
+          <span class="status-badge status-idle" id="statusBadge" role="status">Idle</span>
           <div style="margin-left:auto;display:flex;gap:0.4rem;align-items:center">
             <button id="debugToggleBtn"
                     style="background:none;border:1px solid var(--border);color:var(--text-muted);
@@ -741,46 +741,64 @@
     });
   }
 
-  // ── Branch loading ───────────────────────────────────────────────────────────
+  // ── Firmware source loading ──────────────────────────────────────────────────
+  let branchRepoUrl = '';
+  let releaseRepoUrl = '';
+
+  function updateRepoLink(selection) {
+    const isRelease = selection.startsWith('release:');
+    const repoUrl = (isRelease ? releaseRepoUrl : branchRepoUrl).replace(/\.git$/, '');
+    if (!repoUrl) return;
+    const tag = selection.slice('release:'.length);
+    document.getElementById('repoLink').href = isRelease
+      ? `${repoUrl}/releases/tag/${encodeURIComponent(tag)}`
+      : repoUrl;
+    document.getElementById('repoLinkText').textContent = repoUrl.replace('https://github.com/', '');
+  }
+
   async function loadBranches() {
     const sel = document.getElementById('branchSelect');
     try {
-      const res  = await fetch('/api/branches');
+      const res = await fetch('/api/branches');
       const data = await res.json();
       const branches = data.branches || [];
+      const releases = (data.releases || []).map(tag => [`release:${tag}`, tag]);
+      branchRepoUrl = data.repo_url || '';
+      releaseRepoUrl = data.release_repo_url || '';
       document.getElementById('bbnFirmwareLink').hidden = !branches.includes('spam9b-any-region');
-      if (data.repo_url) {
-        const repoLink = document.getElementById('repoLink');
-        const repoUrl  = data.repo_url.replace(/\.git$/, '');
-        repoLink.href = repoUrl;
-        document.getElementById('repoLinkText').textContent = repoUrl.replace('https://github.com/', '');
-      }
       sel.innerHTML = '';
-      if (branches.length === 0) {
-        sel.innerHTML = '<option value="">No branches found</option>';
+      for (const [label, options] of [
+        ['Branches', branches.map(branch => [branch, branch])],
+        ['Official MeshCore releases', releases],
+      ]) {
+        if (!options.length) continue;
+        const group = document.createElement('optgroup');
+        group.label = label;
+        for (const [value, text] of options) {
+          group.appendChild(new Option(text, value));
+        }
+        sel.appendChild(group);
+      }
+      if (!sel.options.length) {
+        sel.innerHTML = '<option value="">No firmware sources found</option>';
         return;
       }
-      branches.forEach(b => {
-        const opt = document.createElement('option');
-        opt.value = b;
-        opt.textContent = b;
-        sel.appendChild(opt);
-      });
-      // Prefer branch from URL param, then 'main', then first branch
-      const paramBranch = _getParam('branch');
-      const preferred = (paramBranch && branches.includes(paramBranch))
-        ? paramBranch
-        : (branches.includes('main') ? 'main' : branches[0]);
+      const requested = _getParam('branch');
+      const preferred = Array.from(sel.options).some(opt => opt.value === requested)
+        ? requested
+        : (branches.includes('main') ? 'main' : sel.options[0].value);
       sel.value = preferred;
       currentBranch = preferred;
+      updateRepoLink(preferred);
       await loadVariantsForBranch(preferred);
-    } catch (e) {
-      sel.innerHTML = '<option value="">Failed to load branches</option>';
+    } catch {
+      sel.innerHTML = '<option value="">Failed to load firmware sources</option>';
     }
   }
 
   async function onBranchChange(branch) {
     currentBranch = branch;
+    updateRepoLink(branch);
     // Reset variant/env/flag state
     const variantSel = document.getElementById('variantSelect');
     variantSel.innerHTML = '<option value="">Loading variants…</option>';
@@ -1180,67 +1198,55 @@
       return;
     }
 
-    // Queue position polling (runs while job is queued)
-    let _queuePos = null;
-    let _queueTimer = null;
-
-    function startQueuePolling() {
-      if (_queueTimer) return;
-      _queueTimer = setInterval(async () => {
-        try {
-          const r = await fetch(`/api/status/${jobId}`);
-          const d = await r.json();
-          if (d.status === 'queued' && d.queue_position != null) {
-            const pos = d.queue_position;
-            setStatus('queued', `Queue #${pos}`);
-            if (pos !== _queuePos) {
-              _queuePos = pos;
-              appendLog(`[queue] Position in queue: #${pos}`, 'log-warn');
-            }
-          } else {
-            // No longer queued – polling no longer needed; SSE will handle the rest
-            stopQueuePolling();
-          }
-        } catch { /* ignore transient errors */ }
-      }, 2000);
-    }
-
-    function stopQueuePolling() {
-      if (_queueTimer) { clearInterval(_queueTimer); _queueTimer = null; }
-    }
-
-    // Stream SSE log
+    // The status endpoint is authoritative. The event stream only carries logs.
     const evtSrc = new EventSource(`/api/log/${jobId}`);
+    let queuePosition = null;
+    let checking = false;
+    let finished = false;
+
+    async function pollBuildStatus() {
+      if (checking || finished) return;
+      checking = true;
+      try {
+        const res = await fetch(`/api/status/${jobId}`, { cache: 'no-store' });
+        if (!res.ok && res.status !== 404) return;
+        const status = await res.json();
+        if (status.status === 'queued') {
+          const position = status.queue_position;
+          setStatus('queued', position == null ? 'Queued' : `Queued #${position}`);
+          if (position != null && position !== queuePosition) {
+            appendLog(`[queue] Position in queue: #${position}`, 'log-warn');
+          }
+          queuePosition = position;
+        } else if (status.status === 'running') {
+          setStatus('running');
+        } else {
+          finished = true;
+          clearInterval(statusTimer);
+          evtSrc.close();
+          await checkFinalStatus(jobId, status);
+        }
+      } catch { /* retry on the next status poll */ }
+      finally { checking = false; }
+    }
+
+    const statusTimer = setInterval(pollBuildStatus, 2000);
     evtSrc.onmessage = (e) => {
       if (e.data === '__DONE__') {
-        stopQueuePolling();
         evtSrc.close();
-        checkFinalStatus(jobId);
+        pollBuildStatus();
         return;
       }
       let line;
       try { line = JSON.parse(e.data); } catch { line = e.data; }
-      if (/queued/i.test(line)) {
-        setStatus('queued', 'Queued');
-        startQueuePolling();
-      } else if (/slot acquired/i.test(line)) {
-        stopQueuePolling();
-        setStatus('running');
-      }
       appendLog(line, logClass(line));
     };
-    evtSrc.onerror = () => {
-      stopQueuePolling();
-      evtSrc.close();
-      checkFinalStatus(jobId);
-    };
+    pollBuildStatus();
   }
 
-  async function checkFinalStatus(jobId) {
+  async function checkFinalStatus(jobId, data) {
     setBuilding(false);
     try {
-      const res  = await fetch(`/api/status/${jobId}`);
-      const data = await res.json();
       if (data.status === 'done') {
         setStatus('done');
         appendLog('Build complete! Ready to download or flash.', 'log-success');

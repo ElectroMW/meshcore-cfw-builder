@@ -28,6 +28,7 @@ logging.getLogger('werkzeug').setLevel(logging.ERROR)  # no per-request logs
 app = Flask(__name__)
 
 GITHUB_URL = "https://github.com/meshcore-dev/MeshCore.git"
+RELEASE_PREFIX = "release:"
 
 # Allow operators to override the firmware source repository via environment variable.
 # Example: docker run -e MESHCORE_REPO_URL=https://github.com/myfork/MeshCore.git ...
@@ -61,6 +62,7 @@ build_semaphore = threading.Semaphore(MAX_CONCURRENT_BUILDS)
 # job_id -> { status, log_queue, bin_path, error, env_id }
 builds: dict[str, dict] = {}
 builds_lock = threading.Lock()
+build_slots_changed = threading.Condition(builds_lock)
 
 # ── Build result cache ───────────────────────────────────────────────────────
 # Successful builds that used no custom flags are cached so identical requests
@@ -119,36 +121,69 @@ def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str 
     """
     canonical = json.dumps(
         {"variant": variant, "firmware_type": firmware_type, "branch": branch, "commit": commit,
-         "repo": MESHCORE_REPO_URL, "env": env_id, "format": 1},
+         "repo": _firmware_source(branch)[0], "env": env_id, "format": 1},
         sort_keys=True,
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
 
 
-def _get_branch_head_commit(branch: str) -> str:
-    """Return the HEAD commit hash for *branch* via ``git ls-remote`` — no checkout performed.
+def _firmware_source(selection: str) -> tuple[str, str]:
+    if selection.startswith(RELEASE_PREFIX):
+        return GITHUB_URL, "refs/tags/" + selection.removeprefix(RELEASE_PREFIX)
+    return MESHCORE_REPO_URL, "refs/heads/" + selection
 
-    Querying the remote ref is a lightweight read-only operation; the repo is
-    never cloned or modified.  Returns an empty string when the remote is
-    unreachable or the ref is not found so callers treat the result as a cache
-    miss gracefully.
-    """
+
+def _get_branch_head_commit(branch: str) -> str:
+    """Resolve a branch or release tag to a commit without checking it out."""
+    repo_url, ref = _firmware_source(branch)
+    peeled_ref = ref + "^{}"
     try:
         result = subprocess.run(
-            ["git", "ls-remote", MESHCORE_REPO_URL, f"refs/heads/{branch}"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            encoding="utf-8",
-            errors="replace",
+            ["git", "ls-remote", repo_url, ref, peeled_ref],
+            capture_output=True, text=True, timeout=10, encoding="utf-8", errors="replace",
         )
-        if result.returncode == 0 and result.stdout.strip():
-            commit = result.stdout.strip().splitlines()[0].split("\t")[0].strip()
-            if len(commit) in (40, 64):  # SHA-1 or SHA-256 hash length
-                return commit
+        if result.returncode == 0:
+            refs = {}
+            for line in result.stdout.splitlines():
+                commit, _, name = line.partition("\t")
+                if name in (ref, peeled_ref) and re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
+                    refs[name] = commit
+            return refs.get(peeled_ref, refs.get(ref, ""))
     except (subprocess.TimeoutExpired, OSError, ValueError):
         pass
     return ""
+
+
+RELEASES_LOCK = threading.Lock()
+RELEASES_CACHE = []
+RELEASES_REFRESH_AT = 0.0
+
+
+def _get_official_releases() -> list[str]:
+    """List published stable releases from the original MeshCore repository."""
+    global RELEASES_CACHE, RELEASES_REFRESH_AT
+    with RELEASES_LOCK:
+        if time.monotonic() < RELEASES_REFRESH_AT:
+            return RELEASES_CACHE
+        try:
+            releases = []
+            page = 1
+            while True:
+                url = f"https://api.github.com/repos/meshcore-dev/MeshCore/releases?per_page=100&page={page}"
+                req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
+                with urllib.request.urlopen(req, timeout=8) as response:
+                    entries = json.load(response)
+                releases.extend(item["tag_name"] for item in entries if not item["draft"] and not item["prerelease"])
+                if len(entries) < 100:
+                    break
+                page += 1
+            RELEASES_CACHE = releases
+            RELEASES_REFRESH_AT = time.monotonic() + 900
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            RELEASES_REFRESH_AT = time.monotonic() + 60
+            app.logger.warning("Official firmware release lookup failed: %s", exc)
+        return RELEASES_CACHE
+
 
 # ── Variant / environment discovery ─────────────────────────────────────────
 # Firmware types we expose, matched against env names in each variant ini.
@@ -316,13 +351,14 @@ def _fetch_variant_ini(args):
 
 def _discover_variants(branch: str = "main") -> list:
     """Fetch variants from GitHub; return sorted list of {id, label, envs} dicts."""
-    gh = _parse_github_repo(MESHCORE_REPO_URL)
+    repo_url, _ = _firmware_source(branch)
+    gh = _parse_github_repo(repo_url)
     if gh is None:
-        raise ValueError(f"MESHCORE_REPO_URL is not a recognised GitHub HTTPS URL: {MESHCORE_REPO_URL!r}")
+        raise ValueError(f"Firmware source is not a recognised GitHub HTTPS URL: {repo_url!r}")
     owner, repo = gh
     commit = _get_branch_head_commit(branch)
     if not commit:
-        raise RuntimeError(f"Could not resolve firmware branch {branch!r}")
+        raise RuntimeError(f"Could not resolve firmware source {branch!r}")
     tree_url = f"https://api.github.com/repos/{owner}/{repo}/git/trees/{commit}?recursive=1"
     req = urllib.request.Request(tree_url, headers={"User-Agent": "MeshCore-Builder/1.0"})
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -682,10 +718,28 @@ def _fix_pio_packages() -> list[str]:
 
 # ── Build worker ─────────────────────────────────────────────────────────────
 
+def _wait_for_build_slot(job_id: str) -> bool:
+    with build_slots_changed:
+        while builds.get(job_id, {}).get("status") == "queued":
+            head = next(key for key, job in builds.items() if job["status"] == "queued")
+            if head == job_id and build_semaphore.acquire(blocking=False):
+                builds[job_id]["status"] = "running"
+                build_slots_changed.notify_all()
+                return True
+            build_slots_changed.wait()
+        return False
+
+
 def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, custom_flags: dict,
               branch: str = "main", arch: str = ARCH_ESP32, maintenance_lock=None):
     job_dir = BUILDS_DIR / job_id
-    q: queue.Queue = builds[job_id]["log_queue"]
+    with builds_lock:
+        job = builds.get(job_id)
+    if job is None:
+        if maintenance_lock is not None:
+            maintenance_lock.close()
+        return
+    q: queue.Queue = job["log_queue"]
     _semaphore_acquired = False
 
     def log(msg: str):
@@ -693,7 +747,7 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
 
     def is_cancelled() -> bool:
         with builds_lock:
-            return builds.get(job_id, {}).get("cancelled", False)
+            return builds.get(job_id, {}).get("cancelled", True)
 
     def set_proc(proc):
         """Store the current subprocess so cancel can kill it."""
@@ -702,50 +756,38 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
                 builds[job_id]["current_proc"] = proc
 
     try:
+        _semaphore_acquired = _wait_for_build_slot(job_id)
+        if not _semaphore_acquired:
+            return
+        log("[builder] Build slot acquired.")
+        if is_cancelled():
+            return
+
         job_dir.mkdir(parents=True, exist_ok=True)
-        # ── Wait for a free build slot ────────────────────────────────────────
-        if not build_semaphore.acquire(blocking=False):
-            with builds_lock:
-                builds[job_id]["status"] = "queued"
-            log("[builder] Build queued — waiting for a free slot ...")
-            # Poll with a timeout so a cancellation can unblock the wait
-            while True:
-                if is_cancelled():
-                    log("[builder] Build cancelled while queued.")
-                    return
-                if build_semaphore.acquire(blocking=True, timeout=2):
-                    _semaphore_acquired = True
-                    break
-            if is_cancelled():
-                log("[builder] Build cancelled.")
-                return
-            with builds_lock:
-                builds[job_id]["status"] = "running"
-            log("[builder] Slot acquired, starting build.")
-        else:
-            _semaphore_acquired = True
-            with builds_lock:
-                builds[job_id]["status"] = "running"
-
-        if is_cancelled():
-            return
-
-        # 1. Clone repo
-        log(f"[builder] Cloning {MESHCORE_REPO_URL} (branch: {branch}) ...")
-        clone_proc = subprocess.Popen(
-            ["git", "clone", "--depth=1", "--branch", branch, MESHCORE_REPO_URL, str(job_dir / "repo")],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, encoding="utf-8", errors="replace"
-        )
-        set_proc(clone_proc)
-        clone_out, _ = clone_proc.communicate()
-        if is_cancelled():
-            return
-        if clone_proc.returncode != 0:
-            raise RuntimeError(f"git clone failed:\n{clone_out}")
-        log("[builder] Clone complete.")
-
+        # Fetch explicit release refs so a branch with the same name cannot shadow a tag.
+        repo_url, ref = _firmware_source(branch)
         repo_dir = job_dir / "repo"
+        if branch.startswith(RELEASE_PREFIX):
+            git_commands = [
+                ["git", "init", str(repo_dir)],
+                ["git", "-C", str(repo_dir), "fetch", "--depth=1", repo_url, ref],
+                ["git", "-C", str(repo_dir), "checkout", "--detach", "FETCH_HEAD"],
+            ]
+        else:
+            git_commands = [["git", "clone", "--depth=1", "--branch", branch, repo_url, str(repo_dir)]]
+        log(f"[builder] Fetching {repo_url} ({ref}) ...")
+        for command in git_commands:
+            clone_proc = subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace",
+            )
+            set_proc(clone_proc)
+            clone_out, _ = clone_proc.communicate()
+            if is_cancelled():
+                return
+            if clone_proc.returncode != 0:
+                raise RuntimeError(f"Git checkout failed:\n{clone_out}")
+        log("[builder] Source checkout complete.")
 
         # Capture the exact commit that was checked out for use in the cache key.
         try:
@@ -921,7 +963,9 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
             log(f"[builder] ✗ Error: {exc}")
     finally:
         if _semaphore_acquired:
-            build_semaphore.release()
+            with build_slots_changed:
+                build_semaphore.release()
+                build_slots_changed.notify_all()
         if maintenance_lock is not None:
             maintenance_lock.close()
         q.put(None)  # sentinel
@@ -948,7 +992,8 @@ def credits():
 def api_branches():
     """Return the sorted list of branch names for the configured firmware repo."""
     branches = _get_branches(MESHCORE_REPO_URL)
-    return jsonify({"branches": branches, "repo_url": MESHCORE_REPO_URL})
+    return jsonify({"branches": branches, "repo_url": MESHCORE_REPO_URL,
+                    "releases": _get_official_releases(), "release_repo_url": GITHUB_URL})
 
 
 @app.route("/api/variants")
@@ -990,9 +1035,9 @@ def api_build():
     branch = data.get("branch", "").strip() or _DEFAULT_BRANCH
 
     with VARIANT_CACHE_LOCK:
-        branch_e2v  = BRANCH_ENV_TO_VARIANT.get(branch, ENV_TO_VARIANT)
-        branch_etm  = BRANCH_ENV_TYPE_MAP.get(branch, ENV_TYPE_MAP)
-        branch_eam  = BRANCH_ENV_ARCH_MAP.get(branch, ENV_ARCH_MAP)
+        branch_e2v  = BRANCH_ENV_TO_VARIANT.get(branch, ENV_TO_VARIANT if branch == _DEFAULT_BRANCH else {})
+        branch_etm  = BRANCH_ENV_TYPE_MAP.get(branch, ENV_TYPE_MAP if branch == _DEFAULT_BRANCH else {})
+        branch_eam  = BRANCH_ENV_ARCH_MAP.get(branch, ENV_ARCH_MAP if branch == _DEFAULT_BRANCH else {})
         variant_folder = branch_e2v.get(env_id)
         env_type       = branch_etm.get(env_id, "")
         env_arch       = branch_eam.get(env_id, ARCH_ESP32)
@@ -1047,7 +1092,7 @@ def api_build():
 
     with builds_lock:
         builds[job_id] = {
-            "status": "running",
+            "status": "queued",
             "log_queue": queue.Queue(),
             "bin_path": None,
             "error": None,
@@ -1068,8 +1113,9 @@ def api_build():
     except RuntimeError:
         if maintenance_lock is not None:
             maintenance_lock.close()
-        with builds_lock:
+        with build_slots_changed:
             builds.pop(job_id, None)
+            build_slots_changed.notify_all()
         raise
 
     return jsonify({"job_id": job_id})
@@ -1123,7 +1169,7 @@ def api_log(job_id: str):
 @app.route("/api/cancel/<job_id>", methods=["POST"])
 def api_cancel(job_id: str):
     """Cancel a queued or running build. Called via sendBeacon when the page unloads."""
-    with builds_lock:
+    with build_slots_changed:
         if job_id not in builds:
             return jsonify({"ok": True})  # already gone
         job = builds[job_id]
@@ -1131,6 +1177,7 @@ def api_cancel(job_id: str):
             return jsonify({"ok": True})  # nothing to do
         job["cancelled"] = True
         job["status"] = "cancelled"
+        build_slots_changed.notify_all()
         proc = job.get("current_proc")
 
     # Kill the subprocess outside the lock to avoid blocking

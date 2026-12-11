@@ -367,3 +367,48 @@ class TestResetButton:
         page.evaluate("() => { resetBuild(); }")
         expect(page.locator("#resetBtn")).not_to_be_visible()
 
+
+
+def test_official_release_uses_its_own_variant_selection(page, server_url):
+    selection = "release:repeater-v1.19.0"
+    page.route("**/api/branches", lambda route: route.fulfill(json={
+        "branches": ["main", "spam9b-any-region"],
+        "releases": ["repeater-v1.19.0"],
+        "release_repo_url": "https://github.com/meshcore-dev/MeshCore.git",
+    }))
+
+    def serve_variants(route):
+        variants = FAKE_VARIANTS if "release%3A" in route.request.url else []
+        route.fulfill(json={"status": "ready", "variants": variants})
+
+    page.route("**/api/variants?*", serve_variants)
+    page.goto(server_url + "/?branch=release%3Arepeater-v1.19.0")
+    expect(page.locator("#branchSelect")).to_have_value(selection)
+    expect(page.locator("optgroup[label='Official MeshCore releases'] option")).to_have_text("repeater-v1.19.0")
+    expect(page.locator("#variantSelect option[value='heltec_v3']")).to_have_count(1)
+    expect(page.locator("#repoLink")).to_have_attribute(
+        "href", "https://github.com/meshcore-dev/MeshCore/releases/tag/repeater-v1.19.0"
+    )
+
+
+def test_queue_advances_without_log_stream(page, server_url):
+    job = "queue-ui-test"
+    status = {"status": "queued", "queue_position": 2}
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
+    page.route("**/api/build", lambda route: route.fulfill(json={"job_id": job}))
+    page.route(f"**/api/log/{job}", lambda route: route.abort())
+    page.route(f"**/api/status/{job}", lambda route: route.fulfill(json=status))
+
+    page.goto(server_url)
+    page.select_option("#variantSelect", "heltec_v3")
+    page.select_option("#envSelect", "heltec_v3_repeater")
+    page.click("#buildBtn")
+    expect(page.locator("#statusBadge")).to_have_text("Queued #2")
+    status["queue_position"] = 1
+    expect(page.locator("#statusBadge")).to_have_text("Queued #1")
+    status["status"] = "running"
+    expect(page.locator("#statusBadge")).to_have_text("Running")
+    expect(page.locator("#buildBtn")).to_be_disabled()
+    status.update(status="error", error="Test build ended")
+    expect(page.locator("#statusBadge")).to_have_text("Error")
+    expect(page.locator("#buildBtn")).to_be_enabled()
