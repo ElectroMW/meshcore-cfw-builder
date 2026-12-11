@@ -1046,3 +1046,49 @@ def test_dfu_artifact_preserves_platformio_archive_and_rejects_hex_wrapper(tmp_p
     original = package.read_bytes()
     assert app_module._firmware_artifacts(tmp_path, ARCH_NRF52) == (tmp_path / "firmware.hex", package)
     assert package.read_bytes() == original
+
+
+def test_legacy_hex_only_cache_is_replaced_by_real_dfu_for_identical_requests(client, tmp_path, monkeypatch):
+    cache_dir = tmp_path / "firmware-cache"
+    cache_dir.mkdir()
+    monkeypatch.setattr(app_module, "BUILD_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(app_module, "BUILD_CACHE", {})
+    variant, role, branch, revision = "rak4631", "repeater", "main", "a" * 40
+    env = "rak4631_repeater"
+    legacy = tmp_path / "legacy"
+    legacy.mkdir()
+    hex_file = legacy / "firmware.hex"
+    hex_file.write_bytes(b":00000001FF\n")
+    legacy_zip = legacy / "firmware_dfu.zip"
+    with zipfile.ZipFile(legacy_zip, "w") as archive:
+        archive.write(hex_file, "firmware.hex")
+    legacy_key = app_module._build_cache_key(variant, role, branch, revision, env)
+    app_module._save_cached_firmware(legacy_key, hex_file, legacy_zip, ARCH_NRF52, env)
+
+    output = tmp_path / "platformio"
+    output.mkdir()
+    (output / "firmware.hex").write_bytes(hex_file.read_bytes())
+    make_dfu_zip(output / "firmware.zip")
+    compiled = []
+
+    def complete_build(job_id, env_id, folder, env_type, flags, source, arch, maintenance_lock):
+        compiled.append(env_id)
+        firmware, package = app_module._firmware_artifacts(output, arch)
+        key = app_module._build_cache_key(folder, env_type, source, revision, env_id, arch=arch)
+        app_module._save_cached_firmware(key, firmware, package, arch, env_id)
+        app_module.builds[job_id].update(status="done", bin_path=str(firmware), zip_path=str(package))
+
+    monkeypatch.setattr(app_module, "run_build", complete_build)
+    monkeypatch.setattr(app_module.threading.Thread, "start", lambda thread: thread.run())
+    for _ in range(2):
+        response = client.post("/api/build", json={"env": env, "branch": branch})
+        assert response.status_code == 200
+        job = response.get_json()["job_id"]
+        archive = client.get(f"/api/download_zip/{job}")
+        assert archive.status_code == 200
+        assert archive.data == (output / "firmware.zip").read_bytes()
+        with zipfile.ZipFile(io.BytesIO(archive.data)) as package:
+            manifest = json.loads(package.read("manifest.json"))["manifest"]["application"]
+            assert package.read(manifest["bin_file"]) == b"application"
+            assert package.read(manifest["dat_file"]) == b"init packet"
+    assert compiled == [env]
