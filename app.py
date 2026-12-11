@@ -16,6 +16,7 @@ import threading
 import tempfile
 import time
 import queue
+import unicodedata
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -26,6 +27,7 @@ import logging
 logging.getLogger('werkzeug').setLevel(logging.ERROR)  # no per-request logs
 
 app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 
 GITHUB_URL = "https://github.com/meshcore-dev/MeshCore.git"
 RELEASE_PREFIX = "release:"
@@ -55,6 +57,7 @@ for _old in BUILDS_DIR.iterdir():
         pass
 
 # ── Concurrency limit ───────────────────────────────────────────────────────
+MAX_PENDING_BUILDS = 10
 MAX_CONCURRENT_BUILDS = 2          # max pio processes running at the same time
 build_semaphore = threading.Semaphore(MAX_CONCURRENT_BUILDS)
 
@@ -564,6 +567,36 @@ FLAGS = [
 ]
 
 
+# Flags are interpolated by PlatformIO and the compiler, so validate inputs
+# before writing them into configuration files.
+_FLAG_TEXT_RESERVED = frozenset(("'", '"', "\\", "`", "$", "%", ";", "#"))
+_COORDINATE_LIMITS = {"ADVERT_LAT": 90, "ADVERT_LON": 180}
+
+
+def _flag_validation_error(flags: dict, env_type: str) -> str | None:
+    for flag in FLAGS:
+        key = flag["key"]
+        if key not in flags or env_type not in flag["env_types"]:
+            continue
+        raw = flags[key]
+        label = flag["label"]
+        if isinstance(raw, bool) or not isinstance(raw, (str, int, float)):
+            return f"{label} must be text or a number."
+        value = str(raw).strip()
+        if not value:
+            continue
+        if key in _COORDINATE_LIMITS:
+            limit = _COORDINATE_LIMITS[key]
+            if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", value) or abs(float(value)) > limit:
+                return f"{label} must be a number between -{limit} and {limit}."
+        elif flag.get("validate") == "digits6":
+            if not re.fullmatch(r"[1-9][0-9]{5}", value):
+                return f"{label} must contain six digits and start with a nonzero digit."
+        elif any(c in _FLAG_TEXT_RESERVED or unicodedata.category(c).startswith("C") for c in str(raw)):
+            return f"{label} contains characters that cannot be used in firmware build flags."
+    return None
+
+
 # ── Flag injection helpers ───────────────────────────────────────────────────
 
 def set_flag_in_file(filepath: Path, section: str, flag_key: str, raw_value: str):
@@ -1068,9 +1101,14 @@ def api_flags():
 
 @app.route("/api/build", methods=["POST"])
 def api_build():
-    data = request.get_json(force=True)
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"error": "Request body must be a JSON object."}), 400
     env_id = data.get("env")
-    branch = data.get("branch", "").strip() or _DEFAULT_BRANCH
+    branch = data.get("branch", "")
+    if not isinstance(env_id, str) or not isinstance(branch, str):
+        return jsonify({"error": "Invalid firmware target or source."}), 400
+    branch = branch.strip() or _DEFAULT_BRANCH
 
     with VARIANT_CACHE_LOCK:
         branch_e2v  = BRANCH_ENV_TO_VARIANT.get(branch, ENV_TO_VARIANT if branch == _DEFAULT_BRANCH else {})
@@ -1086,6 +1124,11 @@ def api_build():
         return jsonify({"error": "Invalid env"}), 400
 
     custom_flags = data.get("flags", {})
+    if not isinstance(custom_flags, dict):
+        return jsonify({"error": "Build flags must be a JSON object."}), 400
+    error = _flag_validation_error(custom_flags, env_type)
+    if error:
+        return jsonify({"error": error}), 400
 
     # ── Cache check ──────────────────────────────────────────────────────────
     # Builds that use custom flags are never served from cache.
@@ -1129,6 +1172,11 @@ def api_build():
     job_id = str(uuid.uuid4())
 
     with builds_lock:
+        pending = sum(job["status"] in ("queued", "running") for job in builds.values())
+        if pending >= MAX_PENDING_BUILDS:
+            if maintenance_lock is not None:
+                maintenance_lock.close()
+            return jsonify({"error": "The build queue is full. Please try again shortly."}), 503
         builds[job_id] = {
             "status": "queued",
             "log_queue": queue.Queue(),

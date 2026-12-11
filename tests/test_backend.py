@@ -1092,3 +1092,23 @@ def test_legacy_hex_only_cache_is_replaced_by_real_dfu_for_identical_requests(cl
             assert package.read(manifest["bin_file"]) == b"application"
             assert package.read(manifest["dat_file"]) == b"init packet"
     assert compiled == [env]
+
+
+@pytest.mark.parametrize("flags, message", [
+    (["ADVERT_NAME"], "JSON object"),
+    ({"ADVERT_NAME": "Line one\nLine two"}, "cannot be used"),
+    ({"ADVERT_LAT": "100"}, "between -90 and 90"),
+    ({"ADVERT_LON": True}, "text or a number"),
+])
+def test_invalid_flags_are_rejected_before_build_admission(client, flags, message):
+    response = client.post("/api/build", json={"env": "heltec_v3_repeater", "flags": flags})
+    assert response.status_code == 400
+    assert message in response.get_json()["error"]
+
+
+def test_build_queue_has_a_pending_limit(client, monkeypatch):
+    monkeypatch.setattr(app_module, "MAX_PENDING_BUILDS", 1)
+    app_module.builds["running-test"] = {"status": "running"}
+    response = client.post("/api/build", json={"env": "heltec_v3_repeater", "flags": {"ADVERT_NAME": "Test"}})
+    assert response.status_code == 503
+    assert "queue is full" in response.get_json()["error"]

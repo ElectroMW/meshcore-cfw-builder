@@ -41,6 +41,7 @@ def client(tmp_path, monkeypatch):
 
     # Patch builds dir so tests are isolated
     monkeypatch.setattr(app_module, "BUILDS_DIR", tmp_path)
+    monkeypatch.setattr(app_module, "builds", {})
 
     # Patch variant caches so routes work without a network call
     monkeypatch.setattr(app_module, "VARIANT_CACHE", FAKE_VARIANTS)
