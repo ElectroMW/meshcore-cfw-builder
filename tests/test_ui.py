@@ -417,3 +417,35 @@ def test_queue_advances_without_log_stream(page, server_url):
     status.update(status="error", error="Test build ended")
     expect(page.locator("#statusBadge")).to_have_text("Error")
     expect(page.locator("#buildBtn")).to_be_enabled()
+
+
+@pytest.mark.parametrize("vendor, expected_baudrate", [(0x303A, 115200), (0x10C4, 921600)])
+def test_esp32_flash_uses_speed_for_selected_port(page, server_url, vendor, expected_baudrate):
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
+    page.route("**/api/releases", lambda route: route.fulfill(json={"releases": []}))
+    page.add_init_script(f"""
+        Object.defineProperty(navigator, 'serial', {{ value: {{
+            requestPort: async () => ({{ getInfo: () => ({{ usbVendorId: {vendor} }}) }})
+        }} }});
+    """)
+    page.goto(server_url)
+    page.evaluate("""
+        async () => {
+            window._flashBuffer = new Uint8Array([1, 2, 3]).buffer;
+            window._esptoolBlobUrl = URL.createObjectURL(new Blob([`
+                export class Transport {
+                    async disconnect() { window.testDisconnected = true; }
+                }
+                export class ESPLoader {
+                    constructor(options) { window.testBaudrate = options.baudrate; }
+                    async main() {}
+                    async writeFlash(options) { window.testFlashAddress = options.fileArray[0].address; }
+                }
+            `], { type: 'application/javascript' }));
+            await window.startFlash();
+        }
+    """)
+    assert page.evaluate("window.testBaudrate") == expected_baudrate
+    assert page.evaluate("window.testFlashAddress") == 0
+    assert page.evaluate("window.testDisconnected")
+    expect(page.locator("#flashStatusText")).to_contain_text("Flash complete")

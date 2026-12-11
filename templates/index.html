@@ -1585,11 +1585,14 @@
         { usbVendorId: 0x067B }, // Prolific PL2303
       ];
       const port = await navigator.serial.requestPort({ filters: ESP32_FILTERS });
+      // Native Espressif USB ports can time out on the stub's baud-change command.
+      // Matching the ROM speed skips that command in esptool-js.
+      const baudrate = port.getInfo().usbVendorId === 0x303A ? 115200 : 921600;
       transport = new Transport(port, false);
 
       const loader = new ESPLoader({
         transport,
-        baudrate: 921600,
+        baudrate,
         terminal: {
           clean()         {},
           writeLine(data) { consoleLog(data + '\n', 'sys'); },
