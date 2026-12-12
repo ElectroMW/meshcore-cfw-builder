@@ -3,6 +3,7 @@ MeshCore Firmware Web Builder
 Clones the latest MeshCore from GitHub, applies custom flags, builds, and serves the merged .bin
 """
 
+import configparser
 import hashlib
 import io
 import os
@@ -260,10 +261,57 @@ def _env_matches_suffix(env_name: str, suffix: str) -> bool:
     return env_name.rstrip('_').lower().endswith(suffix.lower())
 
 
-def _variant_environments(folder: str, content: str, branch: str = "") -> list[dict]:
+def _companion_radio_flags(content: str, shared_config: str) -> dict[str, tuple[bool, bool]]:
+    """Resolve companion flags through local and shared PlatformIO sections."""
+    config = configparser.ConfigParser(
+        interpolation=None, strict=False, inline_comment_prefixes=(";", "#"),
+    )
+    try:
+        for source in (shared_config, content):
+            config.read_string(source)
+    except configparser.Error:
+        return {}
+
+    def resolve(section, option, seen=frozenset()):
+        key = (section, option)
+        if key in seen or not config.has_section(section):
+            return None
+        seen = seen | {key}
+        value = config.get(section, option, fallback=None)
+        if value is not None:
+            return re.sub(
+                r"\$\{([^}]+)\.([^}.]+)\}",
+                lambda match: resolve(*match.groups(), seen) or "",
+                value,
+            )
+        parents = re.split(r"[,\s]+", config.get(section, "extends", fallback="").strip())
+        for parent in reversed(parents):
+            value = resolve(parent, option, seen)
+            if value is not None:
+                return value
+        return None
+
+    modes = {}
+    for env in config.sections():
+        if not env.startswith("env:") or "_companion_radio_" not in env.lower():
+            continue
+        def flags(option):
+            value = resolve(env, option)
+            return value if value is not None else resolve("env", option) or ""
+
+        enabled = set(re.findall(r"(?:^|\s)-D\s*([A-Z_0-9]+)(?==|\s|$)", flags("build_flags")))
+        removed = set(re.findall(r"(?:^|\s)-[DU]\s*([A-Z_0-9]+)(?==|\s|$)", flags("build_unflags")))
+        removed.update(re.findall(r"(?:^|\s)-U\s*([A-Z_0-9]+)(?=\s|$)", flags("build_flags")))
+        active = enabled - removed
+        modes[env[4:]] = ("BLE_PIN_CODE" in active, "ENABLE_WIFI_INTERFACE" in active)
+    return modes
+
+
+def _variant_environments(folder: str, content: str, branch: str = "", shared_config: str = "") -> list[dict]:
     """List the PlatformIO targets for each supported firmware role."""
     groups = {role: [] for _, _, role in ENV_SUFFIXES}
     folder_prefix = folder.replace("-", "_").casefold()
+    radio_flags = _companion_radio_flags(content, shared_config) if branch == "bbn-brew" else {}
 
     for env_id in dict.fromkeys(re.findall(r"^\[env:([^\]]+)\]", content, re.MULTILINE)):
         name = env_id.rstrip("_")
@@ -277,13 +325,12 @@ def _variant_environments(folder: str, content: str, branch: str = "") -> list[d
             qualifier = _variant_folder_to_label("_".join(filter(None, (before, after))))
             qualifier = re.sub(r"(\d+)dbm\b", r"\1 dBm", qualifier, flags=re.IGNORECASE)
             env = {"id": env_id, "label": label, "type": role, "arch": _detect_env_arch(content, env_id)}
-            if branch == "bbn-brew" and folder in ("heltec_v4", "heltec_v4_r8"):
-                if role == "companion_radio_ble":
-                    section = re.search(r"^\[env:" + re.escape(env_id) + r"\]([^[]*)", content, re.MULTILINE)
-                    if section and re.search(r"(?m)^[ \t]*-D[ \t]+ENABLE_WIFI_INTERFACE(?:[ \t]*(?:[;#].*)?)$", section[1]):
-                        env["label"] = "Companion Radio – BLE + Wi-Fi"
-                        env["combined_wifi"] = True
-                elif role == "companion_radio_wifi":
+            if role in ("companion_radio_ble", "companion_radio_wifi"):
+                ble, wifi = radio_flags.get(env_id, (False, False))
+                if ble and wifi:
+                    env["label"] = "Companion Radio – BLE + Wi-Fi"
+                    env["combined_wifi"] = True
+                elif wifi and not ble:
                     env["label"] = "Companion Radio – Wi-Fi only"
             groups[role].append((env, qualifier))
             break
@@ -434,13 +481,20 @@ def _discover_variants(branch: str = "main", commit: str = "") -> list:
         if re.match(r'^variants/[^/]+/platformio\.ini$', item["path"])
     ]
 
+    shared_config = ""
+    if branch == "bbn-brew":
+        url = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit}/platformio.ini"
+        req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
+        with urllib.request.urlopen(req, timeout=12) as response:
+            shared_config = response.read().decode("utf-8")
+
     results = {}
     args_list = [(folder, owner, repo, commit) for folder in folders]
     with ThreadPoolExecutor(max_workers=12) as pool:
         for folder, content in pool.map(_fetch_variant_ini, args_list):
             if content is None:
                 raise RuntimeError(f"Could not fetch variant configuration for {folder}")
-            matching = _variant_environments(folder, content, branch)
+            matching = _variant_environments(folder, content, branch, shared_config)
             if matching:
                 variant_arch = next((env["arch"] for env in matching if env["arch"]), "")
                 results[folder] = {"envs": matching, "arch": variant_arch}

@@ -1118,6 +1118,7 @@ def test_bbn_heltec_combined_companion_requires_wifi_flag():
     source = """
 [env:heltec_v4_r8_companion_radio_ble]
 build_flags =
+  -D BLE_PIN_CODE=123456
   -D ENABLE_WIFI_INTERFACE
 [env:heltec_v4_r8_tft_companion_radio_ble]
 build_flags =
@@ -1132,3 +1133,21 @@ build_flags =
     assert "BLE + Wi-Fi" not in tft["label"] and "combined_wifi" not in tft
     assert "Wi-Fi only" in wifi["label"]
     assert not any(row.get("combined_wifi") for row in app_module._variant_environments("heltec_v4_r8", source, "main"))
+
+
+def test_bbn_companion_modes_use_shared_flags_and_respect_build_unflags():
+    shared = "[radio_base]\nbuild_flags = -DBLE_PIN_CODE=123456 -DENABLE_WIFI_INTERFACE\n"
+    board = """
+[env:other_oled_companion_radio_ble]
+extends = radio_base
+[env:other_tft_companion_radio_ble]
+extends = radio_base
+build_unflags = -D ENABLE_WIFI_INTERFACE
+[env:other_oled_companion_radio_wifi]
+build_flags = ${radio_base.build_flags}
+build_unflags = -D BLE_PIN_CODE=123456
+"""
+    oled, tft, wifi = app_module._variant_environments("other", board, "bbn-brew", shared)
+    assert oled["combined_wifi"] and "BLE + Wi-Fi" in oled["label"]
+    assert "combined_wifi" not in tft and "BLE" in tft["label"]
+    assert "Wi-Fi only" in wifi["label"] and "combined_wifi" not in wifi
