@@ -260,7 +260,7 @@ def _env_matches_suffix(env_name: str, suffix: str) -> bool:
     return env_name.rstrip('_').lower().endswith(suffix.lower())
 
 
-def _variant_environments(folder: str, content: str) -> list[dict]:
+def _variant_environments(folder: str, content: str, branch: str = "") -> list[dict]:
     """List the PlatformIO targets for each supported firmware role."""
     groups = {role: [] for _, _, role in ENV_SUFFIXES}
     folder_prefix = folder.replace("-", "_").casefold()
@@ -276,10 +276,16 @@ def _variant_environments(folder: str, content: str) -> list[dict]:
                 before = before[len(folder_prefix) + 1:]
             qualifier = _variant_folder_to_label("_".join(filter(None, (before, after))))
             qualifier = re.sub(r"(\d+)dbm\b", r"\1 dBm", qualifier, flags=re.IGNORECASE)
-            groups[role].append((
-                {"id": env_id, "label": label, "type": role, "arch": _detect_env_arch(content, env_id)},
-                qualifier,
-            ))
+            env = {"id": env_id, "label": label, "type": role, "arch": _detect_env_arch(content, env_id)}
+            if branch == "bbn-brew" and folder in ("heltec_v4", "heltec_v4_r8"):
+                if role == "companion_radio_ble":
+                    section = re.search(r"^\[env:" + re.escape(env_id) + r"\]([^[]*)", content, re.MULTILINE)
+                    if section and re.search(r"(?m)^[ \t]*-D[ \t]+ENABLE_WIFI_INTERFACE(?:[ \t]*(?:[;#].*)?)$", section[1]):
+                        env["label"] = "Companion Radio – BLE + Wi-Fi"
+                        env["combined_wifi"] = True
+                elif role == "companion_radio_wifi":
+                    env["label"] = "Companion Radio – Wi-Fi only"
+            groups[role].append((env, qualifier))
             break
 
     matching = []
@@ -434,7 +440,7 @@ def _discover_variants(branch: str = "main", commit: str = "") -> list:
         for folder, content in pool.map(_fetch_variant_ini, args_list):
             if content is None:
                 raise RuntimeError(f"Could not fetch variant configuration for {folder}")
-            matching = _variant_environments(folder, content)
+            matching = _variant_environments(folder, content, branch)
             if matching:
                 variant_arch = next((env["arch"] for env in matching if env["arch"]), "")
                 results[folder] = {"envs": matching, "arch": variant_arch}

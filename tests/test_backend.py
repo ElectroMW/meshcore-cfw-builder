@@ -1112,3 +1112,23 @@ def test_build_queue_has_a_pending_limit(client, monkeypatch):
     response = client.post("/api/build", json={"env": "heltec_v3_repeater", "flags": {"ADVERT_NAME": "Test"}})
     assert response.status_code == 503
     assert "queue is full" in response.get_json()["error"]
+
+
+def test_bbn_heltec_combined_companion_requires_wifi_flag():
+    source = """
+[env:heltec_v4_r8_companion_radio_ble]
+build_flags =
+  -D ENABLE_WIFI_INTERFACE
+[env:heltec_v4_r8_tft_companion_radio_ble]
+build_flags =
+  -D BLE_PIN_CODE=123456
+[env:heltec_v4_r8_tft_companion_radio_wifi]
+build_flags =
+  -D ENABLE_WIFI_INTERFACE
+"""
+    catalog = app_module._variant_environments("heltec_v4_r8", source, "bbn-brew")
+    oled, tft, wifi = catalog
+    assert "BLE + Wi-Fi" in oled["label"] and oled["combined_wifi"]
+    assert "BLE + Wi-Fi" not in tft["label"] and "combined_wifi" not in tft
+    assert "Wi-Fi only" in wifi["label"]
+    assert not any(row.get("combined_wifi") for row in app_module._variant_environments("heltec_v4_r8", source, "main"))
