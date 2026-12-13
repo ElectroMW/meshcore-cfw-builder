@@ -261,7 +261,7 @@ def _env_matches_suffix(env_name: str, suffix: str) -> bool:
     return env_name.rstrip('_').lower().endswith(suffix.lower())
 
 
-def _companion_radio_flags(content: str, shared_config: str) -> dict[str, tuple[bool, bool]]:
+def _radio_flags(content: str, shared_config: str) -> dict[str, tuple[bool, bool, bool]]:
     """Resolve companion flags through local and shared PlatformIO sections."""
     config = configparser.ConfigParser(
         interpolation=None, strict=False, inline_comment_prefixes=(";", "#"),
@@ -293,7 +293,7 @@ def _companion_radio_flags(content: str, shared_config: str) -> dict[str, tuple[
 
     modes = {}
     for env in config.sections():
-        if not env.startswith("env:") or "_companion_radio_" not in env.lower():
+        if not env.startswith("env:"):
             continue
         def flags(option):
             value = resolve(env, option)
@@ -303,7 +303,11 @@ def _companion_radio_flags(content: str, shared_config: str) -> dict[str, tuple[
         removed = set(re.findall(r"(?:^|\s)-[DU]\s*([A-Z_0-9]+)(?==|\s|$)", flags("build_unflags")))
         removed.update(re.findall(r"(?:^|\s)-U\s*([A-Z_0-9]+)(?=\s|$)", flags("build_flags")))
         active = enabled - removed
-        modes[env[4:]] = ("BLE_PIN_CODE" in active, "ENABLE_WIFI_INTERFACE" in active)
+        radio = re.findall(r"(?:^|\s)-D\s*RADIO_CLASS=([^\s]+)", flags("build_flags"))
+        modes[env[4:]] = (
+            "BLE_PIN_CODE" in active, "ENABLE_WIFI_INTERFACE" in active,
+            radio == ["CustomSX1276"] and "RADIO_CLASS" in active,
+        )
     return modes
 
 
@@ -311,7 +315,7 @@ def _variant_environments(folder: str, content: str, branch: str = "", shared_co
     """List the PlatformIO targets for each supported firmware role."""
     groups = {role: [] for _, _, role in ENV_SUFFIXES}
     folder_prefix = folder.replace("-", "_").casefold()
-    radio_flags = _companion_radio_flags(content, shared_config) if branch == "bbn-brew" else {}
+    radio_flags = _radio_flags(content, shared_config)
 
     for env_id in dict.fromkeys(re.findall(r"^\[env:([^\]]+)\]", content, re.MULTILINE)):
         name = env_id.rstrip("_")
@@ -325,8 +329,10 @@ def _variant_environments(folder: str, content: str, branch: str = "", shared_co
             qualifier = _variant_folder_to_label("_".join(filter(None, (before, after))))
             qualifier = re.sub(r"(\d+)dbm\b", r"\1 dBm", qualifier, flags=re.IGNORECASE)
             env = {"id": env_id, "label": label, "type": role, "arch": _detect_env_arch(content, env_id)}
-            if role in ("companion_radio_ble", "companion_radio_wifi"):
-                ble, wifi = radio_flags.get(env_id, (False, False))
+            ble, wifi, sx1276 = radio_flags.get(env_id, (False, False, False))
+            if sx1276:
+                env["sx1276"] = True
+            if branch == "bbn-brew" and role in ("companion_radio_ble", "companion_radio_wifi"):
                 if ble and wifi:
                     env["label"] = "Companion Radio – BLE + Wi-Fi"
                     env["combined_wifi"] = True
@@ -629,6 +635,20 @@ FLAGS = [
 
 # Flags are interpolated by PlatformIO and the compiler, so validate inputs
 # before writing them into configuration files.
+RADIO_OPTIONS = {
+    "LORA_FREQ": ("Frequency (MHz)", 137, 1020),
+    "LORA_BW": ("Bandwidth (kHz)", ("7.8", "10.4", "15.6", "20.8", "31.25", "41.7", "62.5", "125", "250", "500")),
+    "LORA_SF": ("Spreading factor", ("7", "8", "9", "10", "11", "12")),
+    "LORA_CR": ("Coding rate denominator (4/x)", ("5", "6", "7", "8")),
+    "LORA_FREQ_OFFSET_KHZ": ("SX1276 frequency correction (kHz)", -100, 100),
+}
+FLAGS.extend({
+    "key": key, "label": spec[0], "default": "", "group": "Radio Settings",
+    "env_types": "all", "radio_option": True,
+    "sx1276_only": key == "LORA_FREQ_OFFSET_KHZ",
+} for key, spec in RADIO_OPTIONS.items())
+
+
 _FLAG_TEXT_RESERVED = frozenset(("'", '"', "\\", "`", "$", "%", ";", "#"))
 _COORDINATE_LIMITS = {"ADVERT_LAT": 90, "ADVERT_LON": 180}
 
@@ -636,7 +656,7 @@ _COORDINATE_LIMITS = {"ADVERT_LAT": 90, "ADVERT_LON": 180}
 def _flag_validation_error(flags: dict, env_type: str) -> str | None:
     for flag in FLAGS:
         key = flag["key"]
-        if key not in flags or env_type not in flag["env_types"]:
+        if key not in flags or (flag["env_types"] != "all" and env_type not in flag["env_types"]):
             continue
         raw = flags[key]
         label = flag["label"]
@@ -645,7 +665,16 @@ def _flag_validation_error(flags: dict, env_type: str) -> str | None:
         value = str(raw).strip()
         if not value:
             continue
-        if key in _COORDINATE_LIMITS:
+        if key in RADIO_OPTIONS:
+            spec = RADIO_OPTIONS[key]
+            if len(spec) == 2:
+                if value not in spec[1]:
+                    return f"{label} must be one of {', '.join(spec[1])}."
+            else:
+                lo, hi = spec[1:]
+                if not re.fullmatch(r"[+-]?[0-9]{1,4}(?:\.[0-9]{1,3})?", value) or not lo <= float(value) <= hi:
+                    return f"{label} must be between {lo} and {hi}, with up to three decimal places."
+        elif key in _COORDINATE_LIMITS:
             limit = _COORDINATE_LIMITS[key]
             if not re.fullmatch(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", value) or abs(float(value)) > limit:
                 return f"{label} must be a number between -{limit} and {limit}."
@@ -695,6 +724,42 @@ def _find_variant_base_section(content: str) -> str:
     return ""
 
 
+def _prepare_radio_overrides(repo_dir: Path, variant_folder: str, env_id: str, flags: dict) -> Path | None:
+    values = {key: str(flags[key]).strip() for key in RADIO_OPTIONS if key in flags and str(flags[key]).strip()}
+    if not values:
+        return None
+
+    offset = values.get("LORA_FREQ_OFFSET_KHZ")
+    if offset is not None and float(offset) != 0:
+        variant = repo_dir / "variants" / variant_folder / "platformio.ini"
+        root = repo_dir / "platformio.ini"
+        modes = _radio_flags(variant.read_text(encoding="utf-8"), root.read_text(encoding="utf-8"))
+        if not modes.get(env_id, (False, False, False))[2]:
+            raise RuntimeError("Frequency correction is available only for confirmed SX1276 targets.")
+        driver = repo_dir / "src" / "helpers" / "radiolib" / "CustomSX1276.h"
+        if not driver.is_file():
+            raise RuntimeError("This firmware revision has no compatible SX1276 driver.")
+        source = driver.read_text(encoding="utf-8")
+        anchor = r"CustomSX1276\s*\(\s*Module\s*\*\s*mod\s*\)\s*:\s*SX1276\s*\(\s*mod\s*\)\s*\{\s*\}"
+        patched, count = re.subn(anchor, lambda match: match[0] + """
+    int16_t setFrequency(float freq) override {
+      return SX1276::setFrequency(freq + (float)LORA_FREQ_OFFSET_KHZ / 1000.0f);
+    }
+""", source, count=1)
+        if count != 1 or re.search(r"\bsetFrequency\s*\(", source):
+            raise RuntimeError("This firmware revision's SX1276 driver is incompatible with frequency correction.")
+        driver.write_text(patched, encoding="utf-8")
+    elif offset is not None:
+        values.pop("LORA_FREQ_OFFSET_KHZ")
+
+    if not values:
+        return None
+    # Forced inclusion runs after compiler -D settings, including inherited definitions.
+    header = repo_dir / "meshcore_builder_radio_overrides.h"
+    header.write_text("".join(f"#undef {key}\n#define {key} {value}\n" for key, value in values.items()), encoding="utf-8")
+    return header
+
+
 def apply_custom_flags(repo_dir: Path, env_id: str, variant_folder: str,
                        env_type: str, custom: dict):
     """Apply user-supplied flag overrides to the cloned repo files."""
@@ -709,7 +774,7 @@ def apply_custom_flags(repo_dir: Path, env_id: str, variant_folder: str,
 
     for flag in FLAGS:
         key = flag["key"]
-        if key not in custom:
+        if key not in custom or flag.get("radio_option"):
             continue
         value = str(custom[key]).strip()
         if not value:
@@ -994,10 +1059,13 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         # 2. Apply custom flags
         log("[builder] Applying custom build flags ...")
         apply_custom_flags(repo_dir, env_id, variant_folder, env_type, custom_flags)
+        radio_overrides = _prepare_radio_overrides(repo_dir, variant_folder, env_id, custom_flags)
         log("[builder] Flags applied.")
 
         # 2b. Capture files for the debug viewer
         debug_files = {}
+        if radio_overrides:
+            debug_files[radio_overrides.name] = radio_overrides.read_text(encoding="utf-8")
 
         # Variant platformio.ini (with any injected hybrid block + flag overrides)
         _v_ini = repo_dir / "variants" / variant_folder / "platformio.ini"
@@ -1030,6 +1098,9 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         if arch == ARCH_ESP32:
             pio_cmd += ["-t", "mergebin"]
         pio_env = os.environ.copy()
+        if radio_overrides:
+            existing_flags = pio_env.get("PLATFORMIO_BUILD_FLAGS", "")
+            pio_env["PLATFORMIO_BUILD_FLAGS"] = f'{existing_flags}\n-include "{radio_overrides.as_posix()}"'.strip()
         if PIO_OBJECT_CACHE and not custom_flags:
             pio_env["PLATFORMIO_BUILD_CACHE_DIR"] = PIO_OBJECT_CACHE
         proc = subprocess.Popen(

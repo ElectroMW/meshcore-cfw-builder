@@ -1151,3 +1151,38 @@ build_unflags = -D BLE_PIN_CODE=123456
     assert oled["combined_wifi"] and "BLE + Wi-Fi" in oled["label"]
     assert "combined_wifi" not in tft and "BLE" in tft["label"]
     assert "Wi-Fi only" in wifi["label"] and "combined_wifi" not in wifi
+
+
+def test_radio_options_validate_numbers_and_choices(client):
+    for flags in (
+        {"LORA_FREQ": "1050"}, {"LORA_BW": "80"}, {"LORA_SF": "13"},
+        {"LORA_CR": "4"}, {"LORA_FREQ_OFFSET_KHZ": "101"},
+    ):
+        response = client.post("/api/build", json={"env": "heltec_v3_repeater", "flags": flags})
+        assert response.status_code == 400
+    assert app_module._flag_validation_error(
+        {"LORA_FREQ": "869.618", "LORA_BW": "62.5", "LORA_SF": "8", "LORA_CR": "5"},
+        "repeater",
+    ) is None
+
+
+def test_radio_overrides_only_patch_a_confirmed_sx1276(tmp_path):
+    (tmp_path / "platformio.ini").write_text("[env]\nbuild_flags = -D LORA_FREQ=915\n")
+    board = tmp_path / "variants" / "board"
+    board.mkdir(parents=True)
+    ini = board / "platformio.ini"
+    env = "board_repeater"
+    ini.write_text(f"[env:{env}]\nbuild_flags = -D RADIO_CLASS=CustomSX1262\n")
+    options = {"LORA_FREQ": "869.618", "LORA_FREQ_OFFSET_KHZ": "-5"}
+    with pytest.raises(RuntimeError, match="confirmed SX1276"):
+        app_module._prepare_radio_overrides(tmp_path, "board", env, options)
+
+    ini.write_text(f"[env:{env}]\nbuild_flags = -D RADIO_CLASS=CustomSX1276\n")
+    driver = tmp_path / "src/helpers/radiolib/CustomSX1276.h"
+    driver.parent.mkdir(parents=True)
+    driver.write_text("CustomSX1276(Module *mod) : SX1276(mod) { }\n")
+    header = app_module._prepare_radio_overrides(tmp_path, "board", env, options)
+    assert "#undef LORA_FREQ\n#define LORA_FREQ 869.618" in header.read_text()
+    assert "#define LORA_FREQ_OFFSET_KHZ -5" in header.read_text()
+    assert "int16_t setFrequency(float freq) override" in driver.read_text()
+    assert app_module._variant_environments("board", ini.read_text())[0]["sx1276"]

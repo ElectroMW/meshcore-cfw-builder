@@ -772,6 +772,7 @@
   let currentBranch  = ''; // selected branch name
   let currentEnv   = null; // selected env_id
   let currentEnvType = ''; // type_key of selected env
+  let currentSx1276 = false;
   let currentArch  = '';   // architecture detected from platformio.ini ('esp32', 'nrf52', …)
   let currentJobId = null;
   let building     = false;
@@ -1022,6 +1023,7 @@
     currentEnv     = envId;
     currentEnvType = envEntry ? (envEntry.type || '') : '';
     currentArch = envEntry?.arch || variant?.arch || '';
+    currentSx1276 = Boolean(envEntry?.sx1276);
     document.getElementById('combinedWifiNote').hidden = !envEntry?.combined_wifi;
     const bootInstructions = document.getElementById('bootInstructions');
     let hasInstructions = false;
@@ -1039,7 +1041,7 @@
   // ── Flag rendering ────────────────────────────────────────────────────────────
   function flagApplies(flag) {
     const et = flag.env_types;
-    return et === 'all' || (Array.isArray(et) && et.includes(currentEnvType));
+    return (!flag.sx1276_only || currentSx1276) && (et === 'all' || (Array.isArray(et) && et.includes(currentEnvType)));
   }
 
   function renderFlags() {
@@ -1061,6 +1063,12 @@
       const groupEl = document.createElement('div');
       groupEl.className = 'flag-group';
       groupEl.innerHTML = `<div class="flag-group-title">${groupName}</div>`;
+      if (groupName === 'Radio Settings') {
+        const note = document.createElement('p');
+        note.className = 'source-note';
+        note.textContent = 'Leave fields blank to use firmware defaults. Saved radio settings take precedence over build defaults. Use only frequencies permitted for your board and region.';
+        groupEl.appendChild(note);
+      }
       flags.forEach(flag => {
         const storageKey = `flag_${flag.key}`;
         const stored = localStorage.getItem(storageKey);
@@ -1076,7 +1084,7 @@
           ? `inputmode="numeric" maxlength="6" pattern="[0-9]{6}"
              style="letter-spacing:0.15em;font-family:var(--mono)"
              oninput="filterDigits6(this,'${flag.key}')"  `
-          : `oninput="saveFlag('${flag.key}', this.value)" `;
+          : `${flag.radio_option ? 'inputmode="decimal" placeholder="Firmware default"' : ''} oninput="saveFlag('${flag.key}', this.value)" `;
 
         row.innerHTML = `
           <div class="field">
@@ -1192,7 +1200,7 @@
     const out = {};
     FLAGS.filter(flagApplies).forEach(f => {
       const el = document.getElementById(`flag_${f.key}`);
-      if (el) out[f.key] = el.value;
+      if (el && (!f.radio_option || el.value.trim())) out[f.key] = el.value;
     });
     return out;
   }
