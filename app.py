@@ -96,14 +96,14 @@ def _cached_firmware(key):
         return cached
 
 
-def _save_cached_firmware(key, bin_path, zip_path, arch, env_id):
+def _save_cached_firmware(key, bin_path, zip_path, arch, env_id, version=""):
     entry = BUILD_CACHE_DIR / key
     with BUILD_CACHE_LOCK, tempfile.TemporaryDirectory(dir=BUILD_CACHE_DIR) as staging:
         if (entry / "result.json").exists():
             return
         entry.mkdir(exist_ok=True)
         stage = Path(staging)
-        result = {"arch": arch, "env_id": env_id, "zip_path": None}
+        result = {"arch": arch, "env_id": env_id, "zip_path": None, "version": version}
         for field, path in (("bin_path", bin_path), ("zip_path", zip_path)):
             if path is not None:
                 dest = entry / path.name
@@ -950,6 +950,26 @@ def _firmware_artifacts(build_dir: Path, arch: str) -> tuple[Path, Path | None]:
     return firmware, package
 
 
+def _firmware_version(repo_dir: Path, env_type: str, source: str) -> str:
+    if source.startswith(RELEASE_PREFIX):
+        return source.removeprefix(RELEASE_PREFIX)
+    example = {
+        "repeater": "simple_repeater",
+        "room_server": "simple_room_server",
+        "repeater_room_hybrid": "simple_repeater_room_server",
+    }.get(env_type)
+    if env_type.startswith("companion_radio_"):
+        example = "companion_radio"
+    if example:
+        header = repo_dir / "examples" / example / "MyMesh.h"
+        if header.is_file():
+            match = re.search(r'^\s*#\s*define\s+FIRMWARE_VERSION\s+"([^"\n]+)"',
+                              header.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+            if match:
+                return match[1]
+    return ""
+
+
 def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, custom_flags: dict,
               branch: str = "main", arch: str = ARCH_ESP32, maintenance_lock=None):
     job_dir = BUILDS_DIR / job_id
@@ -1135,19 +1155,23 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         elif arch == ARCH_NRF52:
             log("[builder] No PlatformIO DFU package generated. The HEX download is available.")
 
+        version = _firmware_version(repo_dir, env_type, branch)
+
         # ── Cache the result so identical requests are served instantly ───────
         # Builds with custom flags are never cached — they are personalised and
         # must not be served to other users.
         if not custom_flags and repo_commit:
             key = _build_cache_key(variant_folder, env_type, branch, repo_commit, env_id, arch=arch)
             try:
-                _save_cached_firmware(key, bin_path, zip_path, arch, env_id)
+                _save_cached_firmware(key, bin_path, zip_path, arch, env_id, version)
             except OSError as cache_exc:
                 log(f"[builder] Warning: could not cache build result: {cache_exc}")
 
         with builds_lock:
             builds[job_id]["status"] = "done"
             builds[job_id]["bin_path"] = str(bin_path)
+            builds[job_id]["revision"] = repo_commit
+            builds[job_id]["version"] = version
             if zip_path is not None:
                 builds[job_id]["zip_path"] = str(zip_path)
 
@@ -1278,6 +1302,9 @@ def api_build():
                     "log_queue": q,
                     "bin_path": cached["bin_path"],
                     "zip_path": cached.get("zip_path"),
+                    "source": branch,
+                    "revision": commit,
+                    "version": cached.get("version", ""),
                     "error": None,
                     "env_id": env_id,
                     "variant_folder": variant_folder,
@@ -1310,6 +1337,7 @@ def api_build():
             return jsonify({"error": "The build queue is full. Please try again shortly."}), 503
         builds[job_id] = {
             "status": "queued",
+            "source": branch,
             "log_queue": queue.Queue(),
             "bin_path": None,
             "error": None,
@@ -1423,7 +1451,6 @@ def api_status(job_id: str):
         if job_id not in builds:
             return jsonify({"error": "Unknown job"}), 404
         job = builds[job_id]
-        env_id = job.get("env_id", "")
 
         # Calculate queue position (1-indexed) among jobs with status "queued"
         queue_position = None
@@ -1440,17 +1467,30 @@ def api_status(job_id: str):
         return jsonify({
             "status":         job["status"],
             "error":          job["error"],
-            "filename":       _env_filename(env_id, job.get("arch", ARCH_ESP32), job.get("bin_path")),
+            "filename":       _job_filename(job),
             "has_zip":        has_zip,
-            "zip_filename":   f"meshcore_{env_id}.zip" if has_zip else None,
+            "zip_filename":   _job_filename(job, "zip_path") if has_zip else None,
             "queue_position": queue_position,
         })
 
 
-def _env_filename(env_id: str, arch: str = ARCH_ESP32, path: str | None = None) -> str:
-    """Use the generated artifact suffix when the build has finished."""
+def _env_filename(env_id: str, arch: str = ARCH_ESP32, path: str | None = None, *,
+                  source: str = "", version: str = "", revision: str = "") -> str:
+    """Name an artifact from the exact source used for the build."""
     ext = Path(path).suffix if path else (".hex" if arch == ARCH_NRF52 else ".bin")
-    return f"meshcore_{env_id}{ext}"
+    if source.startswith(RELEASE_PREFIX):
+        version = source.removeprefix(RELEASE_PREFIX)
+        source = "upstream-release"
+    parts = ["meshcore", env_id, source, version, revision[:7]]
+    safe = [re.sub(r"[^a-zA-Z0-9._-]+", "-", part).strip(".-")[:72] for part in parts if part]
+    return "_".join(filter(None, safe)) + ext
+
+
+def _job_filename(job: dict, artifact: str = "bin_path") -> str:
+    return _env_filename(
+        job.get("env_id", ""), job.get("arch", ARCH_ESP32), job.get(artifact),
+        source=job.get("source", ""), version=job.get("version", ""), revision=job.get("revision", ""),
+    )
 
 
 def _env_display_label(env_id: str) -> str:
@@ -1475,8 +1515,7 @@ def api_download(job_id: str):
         return jsonify({"error": "Build not ready"}), 400
 
     bin_path = Path(job["bin_path"])
-    env_id = job.get("env_id", "")
-    download_name = _env_filename(env_id, job.get("arch", ARCH_ESP32), job.get("bin_path"))
+    download_name = _job_filename(job)
 
     # Read binary into memory so we can clean up the temp dir immediately
     bin_data = bin_path.read_bytes()
@@ -1515,8 +1554,7 @@ def api_download_zip(job_id: str):
     if not zip_path.exists():
         return jsonify({"error": "Zip file not found"}), 404
 
-    env_id = job.get("env_id", "")
-    download_name = f"meshcore_{env_id}.zip"
+    download_name = _job_filename(job, "zip_path")
     zip_data = zip_path.read_bytes()
 
     return send_file(

@@ -1186,3 +1186,20 @@ def test_radio_overrides_only_patch_a_confirmed_sx1276(tmp_path):
     assert "#define LORA_FREQ_OFFSET_KHZ -5" in header.read_text()
     assert "int16_t setFrequency(float freq) override" in driver.read_text()
     assert app_module._variant_environments("board", ini.read_text())[0]["sx1276"]
+
+
+def test_download_names_include_build_source_version_and_revision(client, done_nrf52_job):
+    job = app_module.builds[done_nrf52_job]
+    job.update(source="feature/radio", version="v1.19.0", revision="a1b2c3d" + "0" * 33)
+    status = client.get(f"/api/status/{done_nrf52_job}").get_json()
+    base = "meshcore_rak4631_repeater_feature-radio_v1.19.0_a1b2c3d"
+    assert status["filename"] == base + ".hex"
+    assert status["zip_filename"] == base + ".zip"
+    assert status["zip_filename"] in client.get(f"/api/download_zip/{done_nrf52_job}").headers["Content-Disposition"]
+    assert status["filename"] in client.get(f"/api/download/{done_nrf52_job}").headers["Content-Disposition"]
+
+
+def test_release_download_uses_tag_as_version():
+    assert app_module._env_filename(
+        "heltec_v3_repeater", source="release:repeater-v1.19.0", revision="a1b2c3d000",
+    ) == "meshcore_heltec_v3_repeater_upstream-release_repeater-v1.19.0_a1b2c3d.bin"
