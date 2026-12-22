@@ -5,10 +5,15 @@ Shared pytest fixtures for MeshCore firmware builder tests.
 import json
 import queue
 import zipfile
+from unittest.mock import patch
+
 import pytest
 
-import app as app_module
-from app import app as flask_app, ARCH_NRF52, ARCH_ESP32
+# Tests seed the catalog explicitly. Keep the startup GitHub refresh from
+# making network calls or replacing fixtures while the suite runs.
+with patch("threading.Thread.start"):
+    import app as app_module
+    from app import app as flask_app, ARCH_NRF52, ARCH_ESP32
 
 
 # ── Minimal variant data used throughout tests ───────────────────────────────
