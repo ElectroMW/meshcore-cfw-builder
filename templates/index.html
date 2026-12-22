@@ -50,6 +50,7 @@
       align-items: center;
       gap: 0.4rem;
     }
+    .github-link[hidden] { display: none; }
     .github-link:hover { color: var(--accent); }
 
     /* ── Layout ── */
@@ -567,7 +568,7 @@
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
     Credits
   </a>
-  <a class="github-link" id="repoLink" href="https://github.com/meshcore-dev/MeshCore" target="_blank">
+  <a class="github-link" id="repoLink" target="_blank" rel="noopener noreferrer" hidden>
     <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
       <path d="M12 0C5.37 0 0 5.37 0 12c0 5.3 3.438 9.8 8.205 11.385.6.113.82-.258.82-.577
                0-.285-.01-1.04-.015-2.04-3.338.724-4.042-1.61-4.042-1.61C4.422 18.07
@@ -580,7 +581,7 @@
                5.92.42.36.81 1.096.81 2.22 0 1.606-.015 2.896-.015 3.286 0 .315.21.69.825.57
                C20.565 21.795 24 17.295 24 12c0-6.63-5.37-12-12-12"/>
     </svg>
-    <span id="repoLinkText">meshcore-dev/MeshCore</span>
+    <span id="repoLinkText"></span>
   </a>
   </div>
 </header>
@@ -828,12 +829,18 @@
   let branchRepoUrl = '';
   let branchCommits = {};
   let releaseRepoUrl = '';
+  let configuredReleaseRepoUrl = '';
+
+  function releasePrefix(selection) {
+    return ['repo-release:', 'release:'].find(prefix => selection.startsWith(prefix));
+  }
 
   function updateRepoLink(selection) {
-    const isRelease = selection.startsWith('release:');
-    const repoUrl = (isRelease ? releaseRepoUrl : branchRepoUrl).replace(/\.git$/, '');
+    const prefix = releasePrefix(selection);
+    const repoUrl = (prefix === 'repo-release:' ? configuredReleaseRepoUrl
+      : prefix ? releaseRepoUrl : branchRepoUrl).replace(/\.git$/, '');
     const branchHashLink = document.getElementById('branchHashLink');
-    const hash = isRelease ? '' : branchCommits[selection];
+    const hash = prefix ? '' : branchCommits[selection];
     branchHashLink.hidden = !hash || !repoUrl;
     if (!branchHashLink.hidden) {
       const branchPath = selection.split('/').map(encodeURIComponent).join('/');
@@ -842,10 +849,14 @@
       branchHashLink.title = `Open ${selection} on GitHub in a new tab · ${hash}`;
       branchHashLink.setAttribute('aria-label', branchHashLink.title);
     }
-    if (!repoUrl) return;
-    const tag = selection.slice('release:'.length);
-    document.getElementById('repoLink').href = isRelease
-      ? `${repoUrl}/releases/tag/${encodeURIComponent(tag)}`
+    const link = document.getElementById('repoLink');
+    link.hidden = !repoUrl;
+    if (!repoUrl) {
+      link.removeAttribute('href');
+      return;
+    }
+    link.href = prefix
+      ? `${repoUrl}/releases/tag/${encodeURIComponent(selection.slice(prefix.length))}`
       : repoUrl;
     document.getElementById('repoLinkText').textContent = repoUrl.replace('https://github.com/', '');
   }
@@ -871,19 +882,27 @@
 
   async function loadBranches() {
     const sel = document.getElementById('branchSelect');
-    const [branchData, releaseData] = await Promise.all([
+    const [branchData, releaseData, configuredReleaseData] = await Promise.all([
       loadSourceCatalog('/api/branches'),
       loadSourceCatalog('/api/releases'),
+      loadSourceCatalog('/api/repo-releases'),
     ]);
     const branches = branchData.branches || [];
     const releases = releaseData.releases || [];
     branchRepoUrl = branchData.repo_url || '';
     branchCommits = branchData.branch_commits || {};
     releaseRepoUrl = releaseData.repo_url || '';
+    configuredReleaseRepoUrl = configuredReleaseData.repo_url || '';
     document.getElementById('bbnFirmwareLink').hidden = !branches.includes('bbn-brew');
     document.getElementById('releaseLoadNote').hidden = !branches.length || releases.length > 0;
 
     sel.replaceChildren();
+    const configuredRepoName = configuredReleaseRepoUrl.replace('https://github.com/', '').replace(/\.git$/, '');
+    addSourceGroup(sel, `${configuredRepoName || 'Repository'} releases`,
+      (configuredReleaseData.releases || []).map(tag => {
+        const date = configuredReleaseData.release_dates?.[tag];
+        return [`repo-release:${tag}`, date ? `${tag} · ${date}` : tag];
+      }));
     addSourceGroup(sel, 'Branches', branches.map(branch => {
       const hash = branchCommits[branch]?.slice(0, 7);
       return [branch, hash ? `${branch} · ${hash}` : branch];
@@ -903,7 +922,7 @@
       requested = 'bbn-brew';
     }
     const requestedExists = Array.from(sel.options).some(opt => opt.value === requested);
-    if (requested?.startsWith('release:') && !requestedExists) {
+    if (requested && releasePrefix(requested) && !requestedExists) {
       const unavailable = new Option('Requested release unavailable', '', true, true);
       unavailable.disabled = true;
       sel.prepend(unavailable);

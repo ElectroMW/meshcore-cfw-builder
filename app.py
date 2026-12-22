@@ -32,6 +32,8 @@ app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
 
 GITHUB_URL = "https://github.com/meshcore-dev/MeshCore.git"
 RELEASE_PREFIX = "release:"
+REPO_RELEASE_PREFIX = "repo-release:"
+RELEASE_PREFIXES = (RELEASE_PREFIX, REPO_RELEASE_PREFIX)
 
 # Allow operators to override the firmware source repository via environment variable.
 # Example: docker run -e MESHCORE_REPO_URL=https://github.com/myfork/MeshCore.git ...
@@ -132,6 +134,8 @@ def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str 
 
 
 def _firmware_source(selection: str) -> tuple[str, str]:
+    if selection.startswith(REPO_RELEASE_PREFIX):
+        return MESHCORE_REPO_URL, "refs/tags/" + selection.removeprefix(REPO_RELEASE_PREFIX)
     if selection.startswith(RELEASE_PREFIX):
         return GITHUB_URL, "refs/tags/" + selection.removeprefix(RELEASE_PREFIX)
     return MESHCORE_REPO_URL, "refs/heads/" + selection
@@ -159,37 +163,50 @@ def _get_branch_head_commit(branch: str) -> str:
 
 
 RELEASES_LOCK = threading.Lock()
-RELEASES_CACHE: dict[str, str] = {}
-RELEASES_REFRESH_AT = 0.0
+RELEASES_CACHE: dict[tuple[str, str, bool], tuple[float, dict[str, str]]] = {}
+
+
+def _get_releases(repo_url: str, *, include_prereleases: bool = False) -> dict[str, str]:
+    """List published releases from a configured GitHub repository."""
+    repo = _parse_github_repo(repo_url)
+    if repo is None:
+        return {}
+    owner, name = repo
+    key = (owner.lower(), name.lower(), include_prereleases)
+    with RELEASES_LOCK:
+        refresh_at, cached = RELEASES_CACHE.get(key, (0, {}))
+        if time.monotonic() < refresh_at:
+            return cached
+
+    try:
+        releases = {}
+        page = 1
+        while True:
+            url = f"https://api.github.com/repos/{owner}/{name}/releases?per_page=100&page={page}"
+            req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
+            with urllib.request.urlopen(req, timeout=8) as response:
+                entries = json.load(response)
+            releases.update({
+                item["tag_name"]: (item.get("published_at") or "")[:10]
+                for item in entries
+                if not item["draft"] and (include_prereleases or not item["prerelease"])
+            })
+            if len(entries) < 100:
+                break
+            page += 1
+        refresh_delay = 900
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        app.logger.warning("Firmware release lookup failed for %s/%s: %s", owner, name, exc)
+        releases = cached
+        refresh_delay = 60
+
+    with RELEASES_LOCK:
+        RELEASES_CACHE[key] = (time.monotonic() + refresh_delay, releases)
+    return releases
 
 
 def _get_official_releases() -> dict[str, str]:
-    """List published stable releases from the original MeshCore repository."""
-    global RELEASES_CACHE, RELEASES_REFRESH_AT
-    with RELEASES_LOCK:
-        if time.monotonic() < RELEASES_REFRESH_AT:
-            return RELEASES_CACHE
-        try:
-            releases = {}
-            page = 1
-            while True:
-                url = f"https://api.github.com/repos/meshcore-dev/MeshCore/releases?per_page=100&page={page}"
-                req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
-                with urllib.request.urlopen(req, timeout=8) as response:
-                    entries = json.load(response)
-                releases.update({
-                    item["tag_name"]: (item.get("published_at") or "")[:10]
-                    for item in entries if not item["draft"] and not item["prerelease"]
-                })
-                if len(entries) < 100:
-                    break
-                page += 1
-            RELEASES_CACHE = releases
-            RELEASES_REFRESH_AT = time.monotonic() + 900
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            RELEASES_REFRESH_AT = time.monotonic() + 60
-            app.logger.warning("Official firmware release lookup failed: %s", exc)
-        return RELEASES_CACHE
+    return _get_releases(GITHUB_URL)
 
 
 # ── Variant / environment discovery ─────────────────────────────────────────
@@ -311,6 +328,10 @@ def _radio_flags(content: str, shared_config: str) -> dict[str, tuple[bool, bool
     return modes
 
 
+def _is_bbn_brew_source(selection: str) -> bool:
+    return selection == "bbn-brew" or selection.startswith(f"{REPO_RELEASE_PREFIX}bbn-brew-v")
+
+
 def _variant_environments(folder: str, content: str, branch: str = "", shared_config: str = "") -> list[dict]:
     """List the PlatformIO targets for each supported firmware role."""
     groups = {role: [] for _, _, role in ENV_SUFFIXES}
@@ -332,7 +353,7 @@ def _variant_environments(folder: str, content: str, branch: str = "", shared_co
             ble, wifi, sx1276 = radio_flags.get(env_id, (False, False, False))
             if sx1276:
                 env["sx1276"] = True
-            if branch == "bbn-brew" and role in ("companion_radio_ble", "companion_radio_wifi"):
+            if _is_bbn_brew_source(branch) and role in ("companion_radio_ble", "companion_radio_wifi"):
                 if ble and wifi:
                     env["label"] = "Companion Radio – BLE + Wi-Fi"
                     env["combined_wifi"] = True
@@ -488,7 +509,7 @@ def _discover_variants(branch: str = "main", commit: str = "") -> list:
     ]
 
     shared_config = ""
-    if branch == "bbn-brew":
+    if _is_bbn_brew_source(branch):
         url = f"https://raw.githubusercontent.com/{owner}/{repo}/{commit}/platformio.ini"
         req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
         with urllib.request.urlopen(req, timeout=12) as response:
@@ -951,8 +972,8 @@ def _firmware_artifacts(build_dir: Path, arch: str) -> tuple[Path, Path | None]:
 
 
 def _firmware_version(repo_dir: Path, env_type: str, source: str) -> str:
-    if source.startswith(RELEASE_PREFIX):
-        return source.removeprefix(RELEASE_PREFIX)
+    if source.startswith(RELEASE_PREFIXES):
+        return source.partition(":")[2]
     example = {
         "repeater": "simple_repeater",
         "room_server": "simple_room_server",
@@ -1007,7 +1028,7 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         # Fetch explicit release refs so a branch with the same name cannot shadow a tag.
         repo_url, ref = _firmware_source(branch)
         repo_dir = job_dir / "repo"
-        if branch.startswith(RELEASE_PREFIX):
+        if branch.startswith(RELEASE_PREFIXES):
             git_commands = [
                 ["git", "init", str(repo_dir)],
                 ["git", "-C", str(repo_dir), "fetch", "--depth=1", repo_url, ref],
@@ -1221,6 +1242,14 @@ def api_branches():
 def api_releases():
     dates = _get_official_releases()
     return jsonify({"releases": list(dates), "release_dates": dates, "repo_url": GITHUB_URL})
+
+
+@app.route("/api/repo-releases")
+def api_repo_releases():
+    dates = {}
+    if _parse_github_repo(MESHCORE_REPO_URL) != _parse_github_repo(GITHUB_URL):
+        dates = _get_releases(MESHCORE_REPO_URL, include_prereleases=True)
+    return jsonify({"releases": list(dates), "release_dates": dates, "repo_url": MESHCORE_REPO_URL})
 
 
 @app.route("/api/variants")
@@ -1478,9 +1507,9 @@ def _env_filename(env_id: str, arch: str = ARCH_ESP32, path: str | None = None, 
                   source: str = "", version: str = "", revision: str = "") -> str:
     """Name an artifact from the exact source used for the build."""
     ext = Path(path).suffix if path else (".hex" if arch == ARCH_NRF52 else ".bin")
-    if source.startswith(RELEASE_PREFIX):
-        version = source.removeprefix(RELEASE_PREFIX)
-        source = "upstream-release"
+    if source.startswith(RELEASE_PREFIXES):
+        version = source.partition(":")[2]
+        source = "repo-release" if source.startswith(REPO_RELEASE_PREFIX) else "upstream-release"
     parts = ["meshcore", env_id, source, version, revision[:7]]
     safe = [re.sub(r"[^a-zA-Z0-9._-]+", "-", part).strip(".-")[:72] for part in parts if part]
     return "_".join(filter(None, safe)) + ext

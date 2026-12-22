@@ -330,6 +330,39 @@ def test_clear_log_leaves_downloads_and_flash_controls(page, server_url):
     assert page.evaluate("window._flashBuffer.byteLength") == 16
 
 
+def test_repo_releases_come_first_and_link_waits_for_catalog(page, server_url):
+    tag = "bbn-brew-v0.3.2"
+    repo = "https://github.com/ElectroMW/MeshCore"
+    held = []
+    page.route("**/api/branches", lambda route: held.append(route))
+    page.route("**/api/releases", lambda route: route.fulfill(json={
+        "releases": [tag], "repo_url": "https://github.com/meshcore-dev/MeshCore.git",
+    }))
+    page.route("**/api/repo-releases", lambda route: route.fulfill(json={
+        "releases": [tag], "release_dates": {tag: "2026-12-20"}, "repo_url": f"{repo}.git",
+    }))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={
+        "status": "ready", "variants": FAKE_VARIANTS,
+    }))
+    with page.expect_request("**/api/branches"):
+        page.goto(f"{server_url}/?branch=repo-release%3A{tag}")
+    link = page.locator("#repoLink")
+    expect(link).to_be_hidden()
+    assert link.get_attribute("href") is None
+    assert link.inner_text().strip() == ""
+
+    held[0].fulfill(json={"branches": ["main"], "repo_url": f"{repo}.git"})
+    selector = page.locator("#branchSelect")
+    expect(selector).to_have_value(f"repo-release:{tag}")
+    assert selector.locator("optgroup").evaluate_all("(groups) => groups.map(group => group.label)") == [
+        "ElectroMW/MeshCore releases", "Branches", "Official MeshCore releases",
+    ]
+    expect(selector.locator("optgroup").first.locator("option")).to_have_text(f"{tag} · 2026-12-20")
+    expect(link).to_be_visible()
+    expect(link).to_have_attribute("href", f"{repo}/releases/tag/{tag}")
+    expect(page.locator("#variantSelect option[value='heltec_v3']")).to_have_count(1)
+
+
 def test_official_release_uses_its_own_variant_selection(page, server_url):
     selection = "release:repeater-v1.19.0"
     page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main", "spam9b-any-region"], "branch_commits": {"main": "0123456789"}}))
