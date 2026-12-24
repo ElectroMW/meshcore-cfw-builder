@@ -125,40 +125,40 @@ def inject_esp32_job(tmp_path):
 
 class TestPageLoad:
     def test_title_contains_meshcore(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page).to_have_title("MeshCore Custom Firmware Builder")
 
     def test_header_visible(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page.locator("header h1")).to_be_visible()
 
     def test_build_button_present(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         build_btn = page.locator("#buildBtn")
         expect(build_btn).to_be_visible()
 
     def test_branch_selector_present(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page.locator("#branchSelect")).to_be_visible()
 
     def test_variant_selector_present(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page.locator("#variantSelect")).to_be_visible()
 
     def test_download_btn_hidden_initially(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page.locator("#downloadBtn")).not_to_be_visible()
 
     def test_download_zip_btn_hidden_initially(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page.locator("#downloadZipBtn")).not_to_be_visible()
 
     def test_flash_container_hidden_initially(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page.locator("#flashContainer")).not_to_be_visible()
 
     def test_log_box_present(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         expect(page.locator("#logBox")).to_be_visible()
 
 
@@ -206,7 +206,7 @@ class TestDownloadButtons:
         """For an ESP32 job, the hex/bin download button should be visible."""
         job_id = inject_esp32_job(tmp_path)
         try:
-            page.goto(server_url)
+            page.goto(server_url + "/?mode=custom")
 
             # Simulate what checkFinalStatus does: call the status endpoint
             status_resp = page.request.get(f"{server_url}/api/status/{job_id}")
@@ -278,13 +278,13 @@ class TestBuildButtonBehaviour:
     """Smoke tests for the build form interactions."""
 
     def test_build_button_disabled_without_env(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         # Variant selector starts with no selection → build btn disabled
         build_btn = page.locator("#buildBtn")
         expect(build_btn).to_be_disabled()
 
     def test_variant_selector_populated(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         # Wait for variants to load (the fixture pre-populates the cache)
         page.wait_for_function(
             "document.querySelector('#variantSelect').options.length > 1",
@@ -294,7 +294,7 @@ class TestBuildButtonBehaviour:
         assert options.count() > 1
 
     def test_selecting_variant_shows_env_select(self, page: Page, server_url: str):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
         page.wait_for_function(
             "document.querySelector('#variantSelect').options.length > 1",
             timeout=5000,
@@ -308,7 +308,7 @@ class TestBuildButtonBehaviour:
 
 
 def test_building_disables_source_and_hardware_selectors(page, server_url):
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     expect(page.locator("#branchSelect")).to_be_enabled()
     page.evaluate("setBuilding(true)")
     expect(page.locator("#branchSelect")).to_be_disabled()
@@ -316,7 +316,7 @@ def test_building_disables_source_and_hardware_selectors(page, server_url):
 
 
 def test_clear_log_leaves_downloads_and_flash_controls(page, server_url):
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     page.evaluate("""() => {
         appendLog('Build complete');
         for (const id of ['flashContainer', 'consolePanel', 'downloadBtn', 'downloadZipBtn']) {
@@ -401,7 +401,7 @@ def test_refresh_restores_firmware_selection_without_putting_flag_values_in_url(
         "status": "ready", "variants": FAKE_VARIANTS,
     }))
 
-    page.goto(server_url + "/?ref=docs#setup")
+    page.goto(server_url + "/?mode=custom&ref=docs#setup")
     history_length = page.evaluate("history.length")
     page.select_option("#branchSelect", source)
     page.select_option("#variantSelect", "heltec_v3")
@@ -411,7 +411,7 @@ def test_refresh_restores_firmware_selection_without_putting_flag_values_in_url(
     page.fill("#flag_ADMIN_PASSWORD", "private-test-value")
     url = urlsplit(page.url)
     assert parse_qs(url.query) == {
-        "ref": ["docs"], "branch": [source], "variant": ["heltec_v3"],
+        "mode": ["custom"], "ref": ["docs"], "branch": [source], "variant": ["heltec_v3"],
         "env": ["heltec_v3_room_server"], "flags": ["1"],
     }
     assert url.fragment == "setup"
@@ -426,7 +426,7 @@ def test_refresh_restores_firmware_selection_without_putting_flag_values_in_url(
     expect(page.locator("#flag_ADMIN_PASSWORD")).to_have_value("private-test-value")
 
     page.select_option("#branchSelect", "main")
-    assert parse_qs(urlsplit(page.url).query) == {"ref": ["docs"], "branch": ["main"], "flags": ["1"]}
+    assert parse_qs(urlsplit(page.url).query) == {"mode": ["custom"], "ref": ["docs"], "branch": ["main"], "flags": ["1"]}
     page.reload()
     expect(page.locator("#branchSelect")).to_have_value("main")
     expect(page.locator("#variantSelect option[value='heltec_v3']")).to_have_count(1)
@@ -446,6 +446,7 @@ def test_editing_a_shared_flag_preserves_the_edit_on_refresh(page, server_url):
     expect(page.locator("#flag_ADVERT_NAME")).to_have_value("Shared Name")
     page.fill("#flag_ADVERT_NAME", "Edited Name")
     del params["ADVERT_NAME"]
+    params["mode"] = "custom"
     expect(page).to_have_url(f"{server_url}/?{urlencode(params)}")
     page.reload()
     expect(page.locator("#flag_ADVERT_NAME")).to_have_value("Edited Name")
@@ -463,7 +464,7 @@ def test_queue_advances_without_log_stream(page, server_url):
     page.route(f"**/api/log/{job}", lambda route: route.abort())
     page.route(f"**/api/status/{job}", lambda route: route.fulfill(json=status))
 
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     page.select_option("#variantSelect", "heltec_v3")
     page.select_option("#envSelect", "heltec_v3_repeater")
     page.click("#buildBtn")
@@ -494,7 +495,7 @@ def test_esp32_flash_validates_and_writes_for_selected_port(
             requestPort: async () => ({{ getInfo: () => ({{ usbVendorId: {vendor} }}) }})
         }} }});
     """)
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     page.evaluate("""
         async ([magic, chipId]) => {
             const data = new Uint8Array(32);
@@ -545,7 +546,7 @@ def test_boot_mode_help_matches_selected_hardware(page, server_url):
     } for arch in instructions]
     page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
     page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": variants}))
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     help_panel = page.locator("#bootInstructions")
     expect(help_panel).to_be_hidden()
     for arch, text in instructions.items():
@@ -567,7 +568,7 @@ def test_source_selector_waits_for_both_catalogs(page, server_url, upstream_avai
     page.route("**/api/releases", lambda route: held_requests.append(route))
     page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": FAKE_VARIANTS}))
     with page.expect_response("**/api/branches"), page.expect_request("**/api/releases"):
-        page.goto(server_url)
+        page.goto(server_url + "/?mode=custom")
     selector = page.locator("#branchSelect")
     expect(selector).to_be_disabled()
     expect(selector.locator("option")).to_have_text("Loading branches and releases…")
@@ -606,7 +607,7 @@ def test_mobile_source_controls_fit_and_branch_hash_links_to_github(page, server
         "repo_url": "https://github.com/ElectroMW/MeshCore.git",
     }))
     page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": FAKE_VARIANTS}))
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     link = page.locator("#branchHashLink")
     expect(link).to_have_text("aaaaaaa")
     expect(link).to_have_attribute("href", f"https://github.com/ElectroMW/MeshCore/tree/{branch}")
@@ -621,7 +622,7 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
     uf2 = tmp_path / "firmware.uf2"
     uf2.write_bytes(b"UF2")
     app_module.builds[job_id]["uf2_path"] = str(uf2)
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     page.evaluate("""async jobId => {
         currentArch = 'esp32';
         window.testDfuPackets = [];
@@ -697,7 +698,7 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
     ([0xc0, 0x10, 0, 0, 0, 0xc0], "returned 6 bytes without a valid DFU acknowledgement."),
 ])
 def test_nrf52_dfu_timeout_identifies_handshake_and_port_response(page, server_url, reply, expected):
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     result = page.evaluate("""async reply => {
         const { flashNrf52 } = await import('/static/nrf52-dfu.mjs');
         let inputController;
@@ -730,7 +731,7 @@ def test_nrf52_keeps_a_primary_download_when_uf2_is_unavailable(page, server_url
     job_id = inject_nrf52_job(tmp_path)
     if not has_zip:
         app_module.builds[job_id]["zip_path"] = None
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     page.evaluate("""async jobId => {
         Object.defineProperty(navigator, 'serial', {configurable: true, value: undefined});
         const status = await (await fetch('/api/status/' + jobId)).json();
@@ -754,7 +755,7 @@ def test_nrf52_usb_failure_opens_uf2_instructions(page, server_url, tmp_path, bu
     uf2 = tmp_path / "firmware.uf2"
     uf2.write_bytes(b"UF2")
     app_module.builds[job_id]["uf2_path"] = str(uf2)
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     page.evaluate("""async jobId => {
         Object.defineProperty(navigator, 'serial', {
             configurable: true,
@@ -775,7 +776,7 @@ def test_nrf52_uf2_is_primary_when_browser_has_no_web_serial(page, server_url, t
     uf2 = tmp_path / "firmware.uf2"
     uf2.write_bytes(b"UF2")
     app_module.builds[job_id]["uf2_path"] = str(uf2)
-    page.goto(server_url)
+    page.goto(server_url + "/?mode=custom")
     page.evaluate("""async jobId => {
         Object.defineProperty(navigator, 'serial', {configurable: true, value: undefined});
         const status = await (await fetch('/api/status/' + jobId)).json();
@@ -784,3 +785,46 @@ def test_nrf52_uf2_is_primary_when_browser_has_no_web_serial(page, server_url, t
     expect(page.locator("#flashBtn")).not_to_be_visible()
     expect(page.locator("#downloadBtn")).to_have_text("Download UF2")
     expect(page.locator("#downloadNote")).to_contain_text("Tap RESET twice quickly")
+
+
+def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(page, server_url):
+    tag = "bbn-brew-v0.8.0"
+    empty_tag = "bbn-brew-v0.7.0"
+    board = "RAK_4631_repeater"
+    uf2 = f"{board}--nrf52.uf2"
+    page.add_init_script("Object.defineProperty(navigator, 'serial', {value: undefined})")
+    page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
+        {"id": "bbn", "label": "BBN Brew", "releases": [tag, empty_tag]},
+        {"id": "noc01", "label": "Just NOC", "releases": []},
+        {"id": "noc02", "label": "NOC + Dale’s spam model", "releases": []},
+    ]}))
+    page.route(f"**/api/prebuilt/{tag}", lambda route: route.fulfill(json={"targets": [
+        {"env": board, "label": "RAK4631 · Repeater", "arch": "nrf52", "assets": {"uf2": uf2}},
+    ]}))
+    page.route(f"**/api/prebuilt/{tag}/{uf2}", lambda route: route.fulfill(body=b"UF2 fixture"))
+    page.route(f"**/api/prebuilt/{empty_tag}", lambda route: route.fulfill(json={"targets": []}))
+    requests = []
+    page.on("request", lambda req: requests.append(urlsplit(req.url).path))
+    page.goto(server_url)
+    expect(page.get_by_role("radio", name="Flash a prebuilt image")).to_be_checked()
+    expect(page.locator("#buildBtn")).to_be_hidden()
+    expect(page.locator("#prebuiltRelease")).to_have_value(tag)
+    page.select_option("#prebuiltHardware", board)
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download UF2", exact=True).click()
+    assert download.value.suggested_filename == uf2
+    page.reload()
+    expect(page.locator("#prebuiltHardware")).to_have_value(board)
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    page.select_option("#prebuiltRelease", empty_tag)
+    expect(page.get_by_role("link", name="Build this release from source")).to_have_attribute(
+        "href", f"?mode=custom&branch=repo-release%3A{empty_tag}"
+    )
+    page.select_option("#prebuiltFamily", "noc01")
+    expect(page.locator("#prebuiltNote")).to_contain_text("No released images")
+    expect(page.locator("#flashContainer")).to_be_hidden()
+    assert "/api/build" not in requests
+    assert "/api/branches" not in requests
+    page.get_by_role("radio", name="Custom builds").check()
+    expect(page.locator("#buildBtn")).to_be_visible()

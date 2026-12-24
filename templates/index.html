@@ -547,7 +547,26 @@
       select, input[type="text"], input[type="number"] { font-size: 1rem; }
       .download-btn, .alternate-download-btn { overflow-wrap: anywhere; }
     }
-  </style>
+  .firmware-modes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+    gap: .5rem;
+    border: 0;
+    padding: 0;
+    margin: 0 0 1.25rem;
+  }
+  .firmware-modes legend { margin-bottom: .45rem; color: var(--text-muted); }
+  .firmware-modes label {
+    display: flex;
+    align-items: center;
+    gap: .5rem;
+    padding: .65rem .75rem;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .firmware-modes label:has(input:checked) { border-color: var(--accent); }
+</style>
 </head>
 <body>
 
@@ -595,11 +614,39 @@
   </div>
 </header>
 
-<div class="main">
+<div class="main" id="firmwarePage">
   <!-- ── Left column: config ── -->
   <div>
     <div class="card">
-      <div class="card-title">1 · Select Hardware</div>
+      <fieldset class="firmware-modes">
+        <legend>Firmware source</legend>
+        <label><input type="radio" name="firmwareMode" value="prebuilt" checked onchange="selectFirmwareMode(this.value)"> Flash a prebuilt image</label>
+        <label><input type="radio" name="firmwareMode" value="custom" onchange="selectFirmwareMode(this.value)"> Custom builds</label>
+      </fieldset>
+      <div id="prebuiltSettings" hidden>
+        <div class="field">
+          <label for="prebuiltFamily">Firmware type</label>
+          <select id="prebuiltFamily" onchange="selectPrebuiltFamily(this.value)" disabled>
+            <option value="">Loading firmware types…</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="prebuiltRelease">Release tag</label>
+          <select id="prebuiltRelease" onchange="selectPrebuiltRelease(this.value)" disabled>
+            <option value="">Select a firmware type</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="prebuiltHardware">Hardware and role</label>
+          <select id="prebuiltHardware" onchange="selectPrebuiltHardware(this.value)" disabled>
+            <option value="">Select a release</option>
+          </select>
+        </div>
+        <p class="source-note" id="prebuiltNote" role="status"></p>
+        <a class="bbn-firmware-link" id="buildReleaseLink" hidden>Build this release from source</a>
+      </div>
+      <div id="customSettings" hidden>
+      <div class="card-title">Select hardware</div>
       <a class="bbn-firmware-link" id="bbnFirmwareLink" href="?branch=bbn-brew" hidden>BBN Firmware</a>
       <div class="field" id="branchField">
         <div class="source-label">
@@ -675,6 +722,7 @@
         <span class="spinner" id="buildSpinner"></span>
         <span id="buildBtnText">⚡ Build Firmware</span>
       </button>
+      </div>
       <button class="share-link-btn" id="shareLinkBtn" onclick="copyShareLink()" title="Copy a shareable link with the current selections pre-filled">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
           <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
@@ -689,7 +737,7 @@
   <div class="log-panel">
     <div class="card">
         <div class="log-header">
-          <div class="card-title" style="margin-bottom:0">Build Log</div>
+          <div class="card-title" id="resultTitle" style="margin-bottom:0">Firmware</div>
           <span class="status-badge status-idle" id="statusBadge" role="status">Idle</span>
           <div style="margin-left:auto;display:flex;flex-wrap:wrap;gap:0.4rem;align-items:center">
             <button id="debugToggleBtn"
@@ -698,7 +746,7 @@
                     onclick="toggleDebug()" disabled title="Available after flags are applied">
               &#128269; Debug
             </button>
-            <button style="background:none;border:1px solid var(--border);
+            <button id="clearLogBtn" style="background:none;border:1px solid var(--border);
                            color:var(--text-muted);border-radius:6px;font-size:0.72rem;
                            padding:0.2rem 0.6rem;cursor:pointer"
                     onclick="clearLog()">Clear log</button>
@@ -717,7 +765,7 @@
       <p class="flash-note" id="downloadNote" hidden>Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.</p>
 
       <div class="flash-container" id="flashContainer">
-        <button class="dfu-btn" id="dfuBtn" onclick="triggerDfuMode()" style="display:none">
+        <button class="dfu-btn" id="dfuBtn" onclick="runFlashOperation(window.triggerDfuMode)" style="display:none">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0">
             <path d="M23 4v6h-6"/>
             <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
@@ -792,6 +840,9 @@
 
   // ── URL GET parameter helpers ─────────────────────────────────────────────
   const _urlParams = new URLSearchParams(window.location.search);
+  const requestedMode = _urlParams.get('mode');
+  let firmwareMode = requestedMode === 'prebuilt' ? 'prebuilt' :
+    (requestedMode === 'custom' || ['branch', 'variant', 'env'].some(key => _urlParams.has(key))) ? 'custom' : 'prebuilt';
   useCustomFlags = ['1', 'true'].includes(_urlParams.get('flags'));
   document.getElementById('customFlagsChk').checked = useCustomFlags;
 
@@ -811,6 +862,8 @@
   }
 
   function setSelectionParams(params) {
+    params.set('mode', 'custom');
+    for (const key of ['type', 'tag', 'board']) params.delete(key);
     for (const [key, value] of [
       ['branch', currentBranch],
       ['variant', document.getElementById('variantSelect').value],
@@ -837,8 +890,9 @@
   // ── Share / copy-link button ──────────────────────────────────────────────
   function copyShareLink() {
     const params = new URLSearchParams();
-    setSelectionParams(params);
-    if (useCustomFlags) {
+    if (firmwareMode === 'custom') setSelectionParams(params);
+    else setPrebuiltParams(params);
+    if (firmwareMode === 'custom' && useCustomFlags) {
       FLAGS.filter(flagApplies).forEach(f => {
         if (f.no_share) return; // never include password/sensitive flags in shared URLs
         const el = document.getElementById(`flag_${f.key}`);
@@ -863,6 +917,153 @@
   let releaseRepoUrl = '';
   let configuredReleaseRepoUrl = '';
   let variantLoadId = 0;
+  let customCatalogStarted = false;
+  let prebuiltCatalogStarted = false;
+  let prebuiltFamilies = [];
+  let prebuiltTargets = [];
+  let prebuiltRequest = 0;
+
+  function setPrebuiltParams(params) {
+    params.set('mode', 'prebuilt');
+    for (const [key, id] of [['type', 'prebuiltFamily'], ['tag', 'prebuiltRelease'], ['board', 'prebuiltHardware']]) {
+      const value = document.getElementById(id).value;
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+  }
+
+  function updatePrebuiltUrl() {
+    const url = new URL(window.location.href);
+    for (const key of ['branch', 'variant', 'env', 'flags', ...FLAGS.map(flag => flag.key)]) {
+      url.searchParams.delete(key);
+    }
+    setPrebuiltParams(url.searchParams);
+    if (url.href !== location.href) history.replaceState(history.state, '', url);
+  }
+
+  function selectFirmwareMode(mode, initial = false) {
+    if (building) return;
+    firmwareMode = mode;
+    const custom = mode === 'custom';
+    if (!initial && !custom) prebuiltRequest++;
+    document.querySelector(`input[name="firmwareMode"][value="${mode}"]`).checked = true;
+    document.getElementById('customSettings').hidden = !custom;
+    document.getElementById('prebuiltSettings').hidden = custom;
+    document.getElementById('resultTitle').textContent = custom ? 'Build Log' : 'Firmware';
+    document.getElementById('debugToggleBtn').hidden = !custom;
+    document.getElementById('clearLogBtn').hidden = !custom;
+    document.getElementById('logBox').hidden = !custom;
+    clearPreviousBuild();
+    setStatus('idle');
+    if (custom) {
+      prebuiltRequest++;
+      if (!initial) updateSelectionUrl({ clearFlagParams: true });
+      updateRepoLink(currentBranch);
+      if (!customCatalogStarted) {
+        customCatalogStarted = true;
+        loadBranches();
+      }
+    } else {
+      document.getElementById('branchHashLink').hidden = true;
+      document.getElementById('repoLink').hidden = true;
+      if (!initial) updatePrebuiltUrl();
+      if (!prebuiltCatalogStarted) {
+        prebuiltCatalogStarted = true;
+        loadPrebuiltCatalog();
+      } else {
+        const tag = document.getElementById('prebuiltRelease').value;
+        if (tag) selectPrebuiltRelease(tag, document.getElementById('prebuiltHardware').value);
+        else selectPrebuiltFamily(document.getElementById('prebuiltFamily').value);
+      }
+    }
+  }
+
+  function fillPrebuiltSelect(id, placeholder, choices, preferred = '') {
+    const select = document.getElementById(id);
+    select.replaceChildren(new Option(placeholder, ''), ...choices.map(([value, label]) => new Option(label, value)));
+    select.disabled = choices.length === 0;
+    if (choices.some(([value]) => value === preferred)) select.value = preferred;
+    return select.value;
+  }
+
+  async function loadPrebuiltCatalog() {
+    const data = await loadSourceCatalog('/api/prebuilt');
+    prebuiltFamilies = data.families || [];
+    configuredReleaseRepoUrl = configuredReleaseRepoUrl || data.repo_url || '';
+    const selected = fillPrebuiltSelect('prebuiltFamily', 'Select firmware type',
+      prebuiltFamilies.map(family => [family.id, family.label]), _getParam('type') || prebuiltFamilies[0]?.id);
+    if (!selected) {
+      document.getElementById('prebuiltNote').textContent = 'Could not load prebuilt releases. Custom builds are available.';
+      prebuiltCatalogStarted = false;
+      return;
+    }
+    if (firmwareMode === 'prebuilt') selectPrebuiltFamily(selected, true);
+  }
+
+  function selectPrebuiltFamily(id, restore = false) {
+    const tags = prebuiltFamilies.find(family => family.id === id)?.releases || [];
+    const requested = restore ? _getParam('tag') : null;
+    const tag = fillPrebuiltSelect('prebuiltRelease', 'Select release', tags.map(tag => [tag, tag]), requested || tags[0]);
+    selectPrebuiltRelease(tag, restore ? _getParam('board') : '', restore && !!requested && !tag);
+  }
+
+  async function selectPrebuiltRelease(tag, restoreBoard = '', missingRequestedTag = false) {
+    const requestId = ++prebuiltRequest;
+    const note = document.getElementById('prebuiltNote');
+    const buildLink = document.getElementById('buildReleaseLink');
+    buildLink.hidden = true;
+    prebuiltTargets = [];
+    fillPrebuiltSelect('prebuiltHardware', 'Select hardware and role', []);
+    clearPreviousBuild();
+    setStatus('idle');
+    if (!missingRequestedTag && !restoreBoard) updatePrebuiltUrl();
+    updateRepoLink(tag ? `repo-release:${tag}` : '');
+    if (!tag) {
+      note.textContent = missingRequestedTag ? 'The requested release is unavailable. Choose another release.'
+        : 'No released images are available for this firmware type yet. Use Custom builds to build from source.';
+      return;
+    }
+    note.textContent = 'Loading available hardware…';
+    const data = await loadSourceCatalog(`/api/prebuilt/${encodeURIComponent(tag)}`);
+    if (requestId !== prebuiltRequest || firmwareMode !== 'prebuilt') return;
+    prebuiltTargets = data.targets || [];
+    const selected = fillPrebuiltSelect('prebuiltHardware', 'Select hardware and role',
+      prebuiltTargets.map(target => [target.env, target.label]), restoreBoard);
+    note.textContent = !data.targets ? 'Could not load release images. Choose the release again to retry.'
+      : !prebuiltTargets.length ? 'This release has no prebuilt images. Choose another tag or use Custom builds.'
+      : '';
+    if (!prebuiltTargets.length) {
+      buildLink.href = `?${new URLSearchParams({mode: 'custom', branch: `repo-release:${tag}`})}`;
+      buildLink.hidden = false;
+    }
+    if (selected) selectPrebuiltHardware(selected);
+  }
+
+  async function selectPrebuiltHardware(env) {
+    const requestId = ++prebuiltRequest;
+    const tag = document.getElementById('prebuiltRelease').value;
+    const note = document.getElementById('prebuiltNote');
+    const target = prebuiltTargets.find(target => target.env === env);
+    clearPreviousBuild();
+    updatePrebuiltUrl();
+    if (!target) { setStatus('idle'); return; }
+    const {arch, assets} = target;
+    const path = name => `/api/prebuilt/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
+    const filename = assets.bin || assets.hex;
+    note.textContent = 'Loading firmware…';
+    setStatus('running', 'Loading image');
+    const [fwBuffer, zipBuffer, uf2Buffer, dfuBuffer] = await Promise.all([
+      filename && fetchArtifact(path(filename), 'firmware'),
+      assets.zip && fetchArtifact(path(assets.zip), 'DFU ZIP'),
+      assets.uf2 && fetchArtifact(path(assets.uf2), 'UF2'),
+      assets.zip && navigator.serial && fetchArtifact(path(assets.zip) + '?format=serial-dfu', 'USB DFU firmware'),
+    ]);
+    if (requestId !== prebuiltRequest || firmwareMode !== 'prebuilt') return;
+    const ready = showFirmware({arch, filename, zip_filename: assets.zip, uf2_filename: assets.uf2},
+      fwBuffer, zipBuffer, uf2Buffer, dfuBuffer);
+    setStatus(ready ? 'done' : 'error', ready ? 'Ready' : 'Image unavailable');
+    note.textContent = ready ? '' : 'Could not load this image. Select a different board or release to retry.';
+  }
 
   function releasePrefix(selection) {
     return ['repo-release:', 'release:'].find(prefix => selection.startsWith(prefix));
@@ -870,7 +1071,7 @@
 
   function updateRepoLink(selection) {
     const prefix = releasePrefix(selection);
-    const repoUrl = (prefix === 'repo-release:' ? configuredReleaseRepoUrl
+    const repoUrl = (!selection && firmwareMode === 'prebuilt' ? '' : prefix === 'repo-release:' ? configuredReleaseRepoUrl
       : prefix ? releaseRepoUrl : branchRepoUrl).replace(/\.git$/, '');
     const branchHashLink = document.getElementById('branchHashLink');
     const hash = prefix ? '' : branchCommits[selection];
@@ -966,7 +1167,7 @@
       : (branches.includes('main') ? 'main' : sel.options[0].value);
     sel.value = preferred;
     currentBranch = preferred;
-    updateRepoLink(preferred);
+    if (firmwareMode === 'custom') updateRepoLink(preferred);
     await loadVariantsForBranch(preferred, true);
   }
 
@@ -1258,6 +1459,7 @@
     document.getElementById('branchSelect').disabled = on;
     document.getElementById('variantSelect').disabled = on;
     document.getElementById('envSelect').disabled = on;
+    for (const mode of document.querySelectorAll('input[name="firmwareMode"]')) mode.disabled = on;
     const spinner = document.getElementById('buildSpinner');
     const txt     = document.getElementById('buildBtnText');
     spinner.classList.toggle('active', on);
@@ -1439,91 +1641,15 @@
         const arch = data.arch || currentArch;
         const nrf = arch === 'nrf52';
         const filename = data.filename || 'meshcore_firmware.bin';
-        async function fetchArtifact(endpoint, label) {
-          try {
-            const response = await fetch(`/api/${endpoint}/${jobId}`);
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return await response.arrayBuffer();
-          } catch (e) {
-            appendLog(`Could not load ${label}: ${e.message}`, 'log-warn');
-            return null;
-          }
-        }
         const [zipBuffer, uf2Buffer, dfuBuffer] = await Promise.all([
-          nrf && data.has_zip ? fetchArtifact('download_zip', 'DFU ZIP') : null,
-          nrf && data.uf2_filename ? fetchArtifact('download_uf2', 'UF2') : null,
-          nrf && data.has_zip ? fetchArtifact('serial_dfu', 'USB DFU firmware') : null,
+          nrf && data.has_zip ? fetchArtifact(`/api/download_zip/${jobId}`, 'DFU ZIP') : null,
+          nrf && data.uf2_filename ? fetchArtifact(`/api/download_uf2/${jobId}`, 'UF2') : null,
+          nrf && data.has_zip ? fetchArtifact(`/api/serial_dfu/${jobId}`, 'USB DFU firmware') : null,
         ]);
         // The primary request consumes the build job after the other downloads finish.
-        const fwBuffer = await fetchArtifact('firmware', 'firmware');
-        function setDownload(id, buffer, name, label, type = 'application/octet-stream') {
-          const button = document.getElementById(id);
-          button.classList.toggle('visible', !!buffer);
-          if (!buffer) return;
-          button.textContent = label;
-          button.onclick = () => {
-            const link = document.createElement('a');
-            const url = URL.createObjectURL(new Blob([buffer], {type}));
-            link.href = url;
-            link.download = name;
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(url), 1000);
-          };
-        }
-        const preferUsb = nrf && !!dfuBuffer && !!navigator.serial;
-        const uf2 = uf2Buffer || (/\.uf2$/i.test(filename) && fwBuffer);
-        const uf2Name = uf2Buffer ? data.uf2_filename : filename;
-        const primaryZip = !preferUsb && !uf2 && zipBuffer;
-        const otherZip = !primaryZip && zipBuffer;
-        const otherHex = nrf && (preferUsb || uf2Buffer || primaryZip) && fwBuffer;
-        if (preferUsb) {
-          setDownload('downloadBtn', null);
-        } else if (uf2) {
-          setDownload('downloadBtn', uf2, uf2Name, 'Download UF2');
-        } else if (primaryZip) {
-          setDownload('downloadBtn', primaryZip, data.zip_filename, 'Download DFU ZIP', 'application/zip');
-        } else {
-          setDownload('downloadBtn', fwBuffer, filename, nrf ? 'Download HEX' : `Download ${filename}`);
-        }
-        setDownload('downloadZipBtn', otherZip, data.zip_filename, 'Download DFU ZIP', 'application/zip');
-        setDownload('downloadHexBtn', otherHex, filename, 'Download HEX');
-        setDownload('downloadUf2Btn', preferUsb && uf2, uf2Name, 'Download UF2');
-        const uf2Fallback = document.getElementById('uf2Fallback');
-        uf2Fallback.open = false;
-        uf2Fallback.hidden = !(preferUsb && uf2);
-        const otherFirmware = document.getElementById('otherFirmware');
-        otherFirmware.open = false;
-        otherFirmware.hidden = !(otherZip || otherHex);
-        const downloadNote = document.getElementById('downloadNote');
-        downloadNote.hidden = preferUsb || !uf2;
-        downloadNote.textContent = nrf
-          ? 'Connect with a USB data cable. Tap RESET twice quickly, or follow your board’s bootloader instructions, then copy the UF2 file to the drive that appears.'
-          : 'Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.';
-        window._flashBuffer = fwBuffer;
-        window._dfuBuffer = dfuBuffer;
-        if (!fwBuffer && !zipBuffer && !uf2Buffer && !dfuBuffer) {
+        const fwBuffer = await fetchArtifact(`/api/firmware/${jobId}`, 'firmware');
+        if (!showFirmware({...data, arch, filename}, fwBuffer, zipBuffer, uf2Buffer, dfuBuffer)) {
           setStatus('error');
-          return;
-        }
-
-        document.getElementById('flashContainer').classList.add('visible');
-        const dfuBtn = document.getElementById('dfuBtn');
-        const flashBtn = document.getElementById('flashBtn');
-        const flashNote = document.getElementById('flashNote');
-        dfuBtn.style.display = nrf && navigator.serial ? '' : 'none';
-        dfuBtn.disabled = false;
-        flashBtn.style.display = (arch === 'esp32' && fwBuffer) || preferUsb ? '' : 'none';
-        flashBtn.onclick = () => nrf ? window.startNrf52Flash() : window.startFlash();
-        if (arch === 'esp32') {
-          flashNote.textContent = 'In Chrome or Edge, put the board in download mode before choosing its USB port.';
-        } else if (preferUsb) {
-          flashNote.textContent = 'Recommended: click Enter DFU Mode and select the device. Then click Flash Device via USB and select the bootloader port.';
-        } else if (uf2) {
-          flashNote.textContent = '';
-        } else if (nrf) {
-          flashNote.textContent = 'Use your board’s documented update tool and firmware format.';
-        } else {
-          flashNote.textContent = 'Download the firmware and follow your board’s update instructions.';
         }
       } else {
         setStatus('error');
@@ -1536,10 +1662,99 @@
     }
   }
 
+  async function fetchArtifact(path, label) {
+    try {
+      const response = await fetch(path);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.arrayBuffer();
+    } catch (e) {
+      appendLog(`Could not load ${label}: ${e.message}`, 'log-warn');
+      return null;
+    }
+  }
+
+  function showFirmware(data, fwBuffer, zipBuffer, uf2Buffer, dfuBuffer) {
+    const {arch, filename} = data;
+    const nrf = arch === 'nrf52';
+    function setDownload(id, buffer, name, label, type = 'application/octet-stream') {
+      const button = document.getElementById(id);
+      button.classList.toggle('visible', !!buffer);
+      if (!buffer) return;
+      button.textContent = label;
+      button.onclick = () => {
+        const link = document.createElement('a');
+        const url = URL.createObjectURL(new Blob([buffer], {type}));
+        link.href = url;
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      };
+    }
+    const preferUsb = nrf && !!dfuBuffer && !!navigator.serial;
+    const uf2 = uf2Buffer || (/\.uf2$/i.test(filename) && fwBuffer);
+    const uf2Name = uf2Buffer ? data.uf2_filename : filename;
+    const primaryZip = !preferUsb && !uf2 && zipBuffer;
+    const otherZip = !primaryZip && zipBuffer;
+    const otherHex = nrf && /\.hex$/i.test(filename) && (preferUsb || uf2Buffer || primaryZip) && fwBuffer;
+    if (preferUsb) {
+      setDownload('downloadBtn', null);
+    } else if (uf2) {
+      setDownload('downloadBtn', uf2, uf2Name, 'Download UF2');
+    } else if (primaryZip) {
+      setDownload('downloadBtn', primaryZip, data.zip_filename, 'Download DFU ZIP', 'application/zip');
+    } else {
+      setDownload('downloadBtn', fwBuffer, filename, nrf ? 'Download HEX' : (arch === 'esp32' ? 'Download firmware' : `Download ${filename}`));
+    }
+    setDownload('downloadZipBtn', otherZip, data.zip_filename, 'Download DFU ZIP', 'application/zip');
+    setDownload('downloadHexBtn', otherHex, filename, 'Download HEX');
+    setDownload('downloadUf2Btn', preferUsb && uf2, uf2Name, 'Download UF2');
+    const uf2Fallback = document.getElementById('uf2Fallback');
+    uf2Fallback.open = false;
+    uf2Fallback.hidden = !(preferUsb && uf2);
+    const otherFirmware = document.getElementById('otherFirmware');
+    otherFirmware.open = false;
+    otherFirmware.hidden = !(otherZip || otherHex);
+    const downloadNote = document.getElementById('downloadNote');
+    downloadNote.hidden = preferUsb || !uf2;
+    downloadNote.textContent = nrf
+      ? 'Connect with a USB data cable. Tap RESET twice quickly, or follow your board’s bootloader instructions, then copy the UF2 file to the drive that appears.'
+      : 'Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.';
+    window._flashBuffer = fwBuffer;
+    window._dfuBuffer = dfuBuffer;
+    if (!fwBuffer && !zipBuffer && !uf2Buffer && !dfuBuffer) return false;
+
+    document.getElementById('flashContainer').classList.add('visible');
+    const dfuBtn = document.getElementById('dfuBtn');
+    const flashBtn = document.getElementById('flashBtn');
+    const flashNote = document.getElementById('flashNote');
+    dfuBtn.style.display = preferUsb ? '' : 'none';
+    dfuBtn.disabled = false;
+    flashBtn.style.display = (arch === 'esp32' && fwBuffer && navigator.serial) || preferUsb ? '' : 'none';
+    flashBtn.onclick = () => runFlashOperation(nrf ? window.startNrf52Flash : window.startFlash);
+    if (arch === 'esp32' && navigator.serial) {
+      flashNote.textContent = 'In Chrome or Edge, put the board in download mode before choosing its USB port.';
+    } else if (preferUsb) {
+      flashNote.textContent = 'Recommended: click Enter DFU Mode and select the device. Then click Flash Device via USB and select the bootloader port.';
+    } else if (uf2) {
+      flashNote.textContent = '';
+    } else if (nrf) {
+      flashNote.textContent = 'Use your board’s documented update tool and firmware format.';
+    } else {
+      flashNote.textContent = 'Download the firmware and follow your board’s update instructions.';
+    }
+    return true;
+  }
+
+  async function runFlashOperation(operation) {
+    const selectors = [...document.querySelectorAll('#firmwarePage input[name="firmwareMode"], #firmwarePage select')]
+      .filter(element => !element.disabled);
+    for (const element of selectors) element.disabled = true;
+    try { await operation(); }
+    finally { for (const element of selectors) element.disabled = false; }
+  }
+
   // ── Init ───────────────────────────────────────────────────────────────────
   document.getElementById('buildBtn').disabled = true;
-  loadBranches();
-
   // ── Debug panel ────────────────────────────────────────────────────────────
   let debugOpen    = false;
   let debugFiles   = {};   // filename → content
@@ -1634,6 +1849,7 @@
   function clearConsole() {
     document.getElementById('consoleBox').innerHTML = '';
   }
+  selectFirmwareMode(firmwareMode, true);
 </script>
 
 <script type="module">

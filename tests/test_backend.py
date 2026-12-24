@@ -1322,3 +1322,61 @@ def test_firmware_cache_reclaims_space_below_the_reserve(tmp_path, monkeypatch):
     app_module._prune_results()
     assert not (cache / older).exists()
     assert (cache / newer).is_dir()
+
+
+def test_prebuilt_catalog_serves_only_matching_release_assets(client, monkeypatch, tmp_path):
+    tag = "noc-schema-02-v1.0.0"
+    uf2 = "RAK_4631_repeater--nrf52.uf2"
+    dfu = "RAK_4631_repeater--nrf52.zip"
+    other = "heltec_v4_repeater--esp32.bin"
+    merged = "Heltec_v3_repeater-v1.19.0-a292187-merged.bin"
+    legacy_zip = "Xiao_nrf52_repeater-v1.19.0-a292187.zip"
+    legacy_uf2 = "Xiao_nrf52_repeater-v1.19.0-a292187.uf2"
+    pico = "PicoW_repeater-v1.19.0.uf2"
+    seed = "Xiao_nrf52_repeater_ota-v1.19.0-seed.zip"
+    package = tmp_path / "firmware.zip"
+    make_dfu_zip(package)
+    urls = []
+    monkeypatch.setattr(app_module, "MESHCORE_REPO_URL", "https://github.com/example/MeshCore.git")
+    monkeypatch.setattr(app_module, "PREBUILT_CACHE", {})
+    monkeypatch.setattr(app_module, "_get_releases", lambda *a, **kw: {
+        "bbn-brew-v0.3.3": "", tag: "", "v1.1.0": "",
+    })
+
+    def fetch(req, timeout):
+        url = req.full_url
+        urls.append(url)
+        if url.endswith(f"/releases/tags/{tag}"):
+            assets = [
+                {"name": name, "state": "uploaded", "size": 100}
+                for name in [uf2, dfu, other, merged, legacy_zip, legacy_uf2, pico, seed,
+                             "Heltec_v3_repeater-v1.19.0-a292187.bin", "another_repeater-v1.19.0.bin",
+                             "firmwares-v1.19.0.zip", "old.bin", "bad--esp32.zip"]
+            ]
+            assets.append({"name": "inactive--esp32.bin", "state": "new", "size": 100})
+            return io.BytesIO(json.dumps({"tag_name": tag, "draft": False, "assets": assets}).encode())
+        if url.endswith(f"/releases/download/{tag}/{dfu}") or url.endswith(f"/releases/download/{tag}/{legacy_zip}"):
+            return io.BytesIO(package.read_bytes())
+        if url.endswith(f"/releases/download/{tag}/{uf2}"):
+            return io.BytesIO(b"UF2")
+        pytest.fail(f"Unexpected outgoing request {url}")
+
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", fetch)
+    families = client.get("/api/prebuilt").json["families"]
+    assert [family["releases"] for family in families] == [["bbn-brew-v0.3.3"], [], [tag]]
+    targets = client.get(f"/api/prebuilt/{tag}").json["targets"]
+    assert [board["assets"] for board in targets] == [
+        {"bin": merged}, {"bin": other}, {"uf2": pico},
+        {"zip": dfu, "uf2": uf2}, {"zip": legacy_zip, "uf2": legacy_uf2},
+    ]
+    assert all(board["label"].endswith("· Repeater") for board in targets)
+    assert next(board for board in targets if board["env"] == "PicoW_repeater")["arch"] == "uf2"
+    assert client.get(f"/api/prebuilt/{tag}/{uf2}").data == b"UF2"
+    assert client.get(f"/api/prebuilt/{tag}/{dfu}?format=serial-dfu").data == b"\x0b\x00\x00\x00init packetapplication"
+    assert client.get(f"/api/prebuilt/{tag}/{legacy_zip}?format=serial-dfu").data == b"\x0b\x00\x00\x00init packetapplication"
+    assert client.get(f"/api/prebuilt/{tag}/{uf2}?format=serial-dfu").status_code == 422
+    assert client.get(f"/api/prebuilt/{tag}/{seed}").status_code == 404
+    assert client.get(f"/api/prebuilt/{tag}/Heltec_v3_repeater-v1.19.0-a292187.bin").status_code == 404
+    assert client.get(f"/api/prebuilt/{tag}/unknown--esp32.bin").status_code == 404
+    assert client.get("/api/prebuilt/v1.1.0").status_code == 404
+    assert len([url for url in urls if url.endswith(f"/releases/tags/{tag}")]) == 1

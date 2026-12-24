@@ -1,6 +1,18 @@
 # MeshCore CFW Builder
 
-Open the [live MeshCore flasher](https://meshcore-flasher.thebuzzard.uk/) to choose a [firmware branch](https://github.com/ElectroMW/MeshCore), board, and firmware type. **BBN Firmware** selects `bbn-brew` when that branch is available. The selector starts with [ElectroMW releases](https://github.com/ElectroMW/MeshCore/releases), followed by branches and published stable [official MeshCore releases](https://github.com/meshcore-dev/MeshCore/releases). Selecting a release builds from its tagged source and loads the hardware targets available at that version.
+Open the [MeshCore flasher](https://meshcore-flasher.thebuzzard.uk/) and choose a firmware type, release tag, and board or role. **Flash a prebuilt image** is the default. It loads firmware attached to a published release and offers USB flashing or the board's download files. A release without images can still be built from its tagged source.
+
+Choose **Custom builds** to select a branch or tag, set build flags, and build from source. **BBN Firmware** selects `bbn-brew` when available. The source list includes [ElectroMW releases](https://github.com/ElectroMW/MeshCore/releases), branches, and stable [official MeshCore releases](https://github.com/meshcore-dev/MeshCore/releases).
+
+The firmware repository's **Prebuilt firmware release images** workflow builds
+tags beginning with `bbn-brew-v`, `noc-schema-01-v`, or `noc-schema-02-v` on
+their corresponding firmware branches. It attaches the flashable files to
+the GitHub release, where the flasher discovers them automatically. Newly
+created releases are drafts. Publish the draft when its images are ready to
+appear in the flasher. Images attached separately also appear when their
+names use the standard MeshCore release format, such as
+`Heltec_v3_repeater-v1.19.0-merged.bin`, or the workflow's explicit format,
+such as `Heltec_v3_repeater--esp32.bin`.
 
 The builder compiles firmware with PlatformIO, streams build logs, and offers firmware downloads. Supported ESP32 devices can also be flashed from the builder using a Web Serial–capable browser. The builder checks `main` and branches opened since startup for changes about every two minutes, then reloads a hardware catalog when its source revision changes. It keeps the latest successful catalog if a refresh fails.
 

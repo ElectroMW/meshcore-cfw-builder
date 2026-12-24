@@ -20,6 +20,8 @@ import time
 import queue
 import unicodedata
 import urllib.request
+from urllib.error import HTTPError
+from urllib.parse import quote
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from flask import Flask, render_template, request, jsonify, send_file, Response, stream_with_context
@@ -286,6 +288,114 @@ def _get_releases(repo_url: str, *, include_prereleases: bool = False) -> dict[s
 
 def _get_official_releases() -> dict[str, str]:
     return _get_releases(GITHUB_URL)
+
+
+PREBUILT_FAMILIES = {
+    "bbn": ("BBN Brew", "bbn-brew-v"),
+    "noc01": ("Just NOC (jhuebert’s filter)", "noc-schema-01-v"),
+    "noc02": ("NOC + Dale’s spam model", "noc-schema-02-v"),
+}
+PREBUILT_ASSET = re.compile(r"(?P<env>[A-Za-z0-9_-]{1,100})--(?P<arch>esp32|nrf52|rp2040|stm32)\.(?P<format>bin|zip|uf2|hex)")
+LEGACY_PREBUILT_ASSET = re.compile(
+    r"(?P<env>[A-Za-z0-9_-]{1,100}?)-(?P<version>v[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-.][A-Za-z0-9]+)*?)"
+    r"(?P<merged>-merged)?\.(?P<format>bin|zip|uf2|hex)", re.IGNORECASE,
+)
+LEGACY_PREBUILT_ROLE = re.compile(r"[-_](?:repeater|room_server|companion_radio_(?:ble|wifi|usb))(?:_[A-Za-z0-9_-]+)?$", re.IGNORECASE)
+PREBUILT_FORMATS = {"esp32": {"bin"}, "nrf52": {"zip", "uf2", "hex"},
+                    "rp2040": {"uf2"}, "stm32": {"hex", "bin"}}
+PREBUILT_LIMIT = 16 * 1024**2
+PREBUILT_CACHE = {}
+
+
+def _prebuilt_family(tag):
+    return next((key for key, (_, prefix) in PREBUILT_FAMILIES.items()
+                 if re.fullmatch(re.escape(prefix) + r"[0-9][A-Za-z0-9._-]{0,79}", tag)), None)
+
+
+def _prebuilt_targets(tag):
+    repo = _parse_github_repo(MESHCORE_REPO_URL)
+    if (not repo or not _prebuilt_family(tag) or
+            tag not in _get_releases(MESHCORE_REPO_URL, include_prereleases=True)):
+        return None
+    owner, name = repo
+    cache_key = (owner, name, tag)
+    with RELEASES_LOCK:
+        expires, cached = PREBUILT_CACHE.get(cache_key, (0, []))
+        if time.monotonic() < expires:
+            return cached
+
+    url = f"https://api.github.com/repos/{owner}/{name}/releases/tags/{quote(tag, safe='')}"
+    req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as response:
+            release = json.load(response)
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        return None
+    if release["draft"] or release["tag_name"] != tag:
+        return None
+
+    filenames = [asset["name"] for asset in release["assets"]
+                 if asset["state"] == "uploaded" and 0 < asset["size"] <= PREBUILT_LIMIT]
+    targets = {}
+    legacy = {}
+    for filename in filenames:
+        match = PREBUILT_ASSET.fullmatch(filename)
+        if not match:
+            match = LEGACY_PREBUILT_ASSET.fullmatch(filename)
+            if match:
+                env, version, merged, kind = match.group("env", "version", "merged", "format")
+                if (LEGACY_PREBUILT_ROLE.search(env) and not env.lower().endswith("_ota") and
+                        not version.lower().endswith("-seed")):
+                    legacy.setdefault(env, {}).setdefault(version, {})["merged" if merged else kind] = filename
+            continue
+        env, arch, kind = match.group("env", "arch", "format")
+        if kind not in PREBUILT_FORMATS[arch]:
+            continue
+        target = targets.setdefault(env, {"env": env, "arch": arch, "assets": {}})
+        if target["arch"] != arch:
+            raise ValueError("Conflicting release architectures for one target")
+        target["assets"][kind] = filename
+
+    for env, versions in legacy.items():
+        if env in targets or len(versions) != 1:
+            continue
+        files = next(iter(versions.values()))
+        if files.get("merged", "").lower().endswith(".bin"):
+            arch, assets = "esp32", {"bin": files["merged"]}
+        elif "zip" in files:
+            arch = "nrf52"
+            assets = {kind: files[kind] for kind in ("zip", "uf2", "hex") if kind in files}
+        elif "uf2" in files:
+            arch, assets = "uf2", {"uf2": files["uf2"]}
+        elif "hex" in files:
+            arch, assets = "hex", {"hex": files["hex"]}
+        else:
+            continue
+        targets[env] = {"env": env, "arch": arch, "assets": assets}
+
+    result = sorted(targets.values(), key=lambda target: target["env"].casefold())
+    for target in result:
+        env = target["env"]
+        label = next((f"{_variant_folder_to_label(env[:-len(suffix)])} · {role}"
+                      for suffix, role, _ in ENV_SUFFIXES if env.lower().endswith(suffix)), None)
+        target["label"] = label or _variant_folder_to_label(env)
+    with RELEASES_LOCK:
+        if len(PREBUILT_CACHE) >= 48:
+            PREBUILT_CACHE.pop(next(iter(PREBUILT_CACHE)))
+        PREBUILT_CACHE[cache_key] = (time.monotonic() + (300 if result else 45), result)
+    return result
+
+
+def _read_prebuilt_file(owner, repo, tag, filename, limit):
+    url = f"https://github.com/{owner}/{repo}/releases/download/{quote(tag, safe='')}/{quote(filename, safe='')}"
+    req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
+    with urllib.request.urlopen(req, timeout=20) as response:
+        data = response.read(limit + 1)
+    if not 0 < len(data) <= limit:
+        raise ValueError("Invalid release asset size")
+    return data
 
 
 # ── Variant / environment discovery ─────────────────────────────────────────
@@ -1361,6 +1471,48 @@ def api_repo_releases():
     return jsonify({"releases": list(dates), "release_dates": dates, "repo_url": MESHCORE_REPO_URL})
 
 
+@app.get("/api/prebuilt")
+def api_prebuilt_releases():
+    releases = _get_releases(MESHCORE_REPO_URL, include_prereleases=True)
+    return jsonify({"repo_url": MESHCORE_REPO_URL, "families": [
+        {"id": key, "label": label, "releases": [tag for tag in releases if _prebuilt_family(tag) == key]}
+        for key, (label, _) in PREBUILT_FAMILIES.items()
+    ]})
+
+
+@app.get("/api/prebuilt/<tag>")
+def api_prebuilt_targets(tag):
+    try:
+        targets = _prebuilt_targets(tag)
+    except (OSError, ValueError, KeyError, TypeError):
+        return jsonify({"error": "Release images are temporarily unavailable"}), 502
+    if targets is None:
+        return jsonify({"error": "Release not found"}), 404
+    return jsonify({"targets": targets})
+
+
+@app.get("/api/prebuilt/<tag>/<filename>")
+def api_prebuilt_artifact(tag, filename):
+    if not (PREBUILT_ASSET.fullmatch(filename) or LEGACY_PREBUILT_ASSET.fullmatch(filename)):
+        return jsonify({"error": "Release image not found"}), 404
+    serial_dfu = request.args.get("format") == "serial-dfu"
+    try:
+        targets = _prebuilt_targets(tag)
+        target = next((item for item in targets or [] if filename in item["assets"].values()), None)
+        if target is None:
+            return jsonify({"error": "Release image not found"}), 404
+        if serial_dfu and (target["arch"] != "nrf52" or target["assets"].get("zip") != filename):
+            return jsonify({"error": "A Nordic DFU ZIP is required"}), 422
+        owner, repo = _parse_github_repo(MESHCORE_REPO_URL)
+        data = _read_prebuilt_file(owner, repo, tag, filename, PREBUILT_LIMIT)
+    except (OSError, ValueError, KeyError, TypeError):
+        return jsonify({"error": "Could not fetch the release image"}), 502
+    if serial_dfu:
+        return _serial_dfu_response(data)
+    return send_file(io.BytesIO(data), as_attachment=True, download_name=filename,
+                     mimetype="application/octet-stream")
+
+
 @app.route("/api/variants")
 def api_variants():
     """Return the list of hardware variants and their available envs.
@@ -1708,14 +1860,21 @@ def api_serial_dfu(job_id: str):
     data, filename = _read_build_artifact(job_id, "zip_path")
     if isinstance(filename, int):
         return data, filename
+    return _serial_dfu_response(data)
+
+
+def _serial_dfu_response(data):
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as package:
+            if package.getinfo("manifest.json").file_size > 16384:
+                raise ValueError("Invalid serial DFU manifest size")
             application = json.loads(package.read("manifest.json"))["manifest"]["application"]
+            if not (0 < package.getinfo(application["dat_file"]).file_size <= 512 and
+                    0 < package.getinfo(application["bin_file"]).file_size <= 1024**2):
+                raise ValueError("Invalid serial DFU package size")
             init = package.read(application["dat_file"])
             image = package.read(application["bin_file"])
-            if not 0 < len(init) <= 512 or not 0 < len(image) <= 1024**2:
-                raise ValueError("Invalid serial DFU package size")
-    except (ValueError, TypeError, KeyError, zipfile.BadZipFile):
+    except (ValueError, TypeError, KeyError, RuntimeError, zipfile.BadZipFile):
         return jsonify({"error": "Invalid serial DFU package"}), 422
     return Response(
         len(init).to_bytes(4, "little") + init + image,
