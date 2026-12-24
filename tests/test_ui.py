@@ -642,7 +642,7 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
                     }
                     const body = frame.slice(4, -2);
                     window.testDfuPackets.push(body[0]);
-                    if (body[0] === 3) window.testDfuStart = body;
+                    if (body[0] === 3) window.testDfuStart = [...bytes];
                     const ack = (((frame[0] & 7) + 1) % 8) << 3;
                     inputController.enqueue(new Uint8Array([0xc0, ack, 0]));
                     inputController.enqueue(new Uint8Array([0, (-ack) & 255, 0xc0]));
@@ -684,7 +684,10 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
     expect(page.locator("#consoleBox")).to_contain_text("Selected USB device 239a:0029")
     assert page.evaluate("window.testDfuPackets") == [3, 1, 4, 5]
     assert page.evaluate("window.testDfuSignals") == [[1200, True], [1200, False], [115200, True]]
-    assert page.evaluate("window.testDfuStart.slice(4, 16)") == [4, 0, 0, 0] + [0] * 8
+    # START packet for the 11-byte fixture, including SLIP framing and CRC-16.
+    assert bytes(page.evaluate("window.testDfuStart")) == bytes.fromhex(
+        "c0 d1 4e 01 e0 03 00 00 00 04 00 00 00 00 00 00 00 00 00 00 00 0b 00 00 00 74 b1 c0"
+    )
     assert page.evaluate("window.testDfuBaud") == 115200
     assert page.evaluate("window.testDfuClosed")
 

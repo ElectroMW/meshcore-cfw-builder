@@ -19,7 +19,8 @@ function words(...values) {
 function crc16(data) {
   let crc = 0xffff;
   for (const byte of data) {
-    crc = ((crc >> 8) | (crc << 8)) & 0xffff;
+    // The shifts below can leave bits above the 16-bit CRC in this JS number.
+    crc = ((crc >>> 8) & 0xff) | ((crc << 8) & 0xff00);
     crc ^= byte;
     crc ^= (crc & 0xff) >> 4;
     crc ^= (crc << 8) << 4;
