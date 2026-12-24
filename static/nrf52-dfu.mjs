@@ -98,6 +98,9 @@ export async function flashNrf52(port, payload, onProgress) {
   await port.open({baudRate: 115200});
   let reader, writer;
   try {
+    // Match adafruit-nrfutil's asserted DTR and settling time before sending.
+    await port.setSignals({dataTerminalReady: true});
+    await delay(100);
     reader = port.readable.getReader();
     writer = port.writable.getWriter();
     let sequence = 0;

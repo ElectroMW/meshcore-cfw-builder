@@ -563,10 +563,12 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
     page.evaluate("""async jobId => {
         currentArch = 'esp32';
         window.testDfuPackets = [];
+        window.testDfuSignals = [];
         window.testDfuClosed = false;
         let inputController;
         const port = {
             async open(options) {
+                this.baudRate = options.baudRate;
                 if (options.baudRate === 1200) window.testResetBaud = options.baudRate;
                 else window.testDfuBaud = options.baudRate;
                 this.readable = new ReadableStream({start(controller) { inputController = controller; }});
@@ -583,7 +585,7 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
                     inputController.enqueue(new Uint8Array([0, (-ack) & 255, 0xc0]));
                 }});
             },
-            async setSignals() {},
+            async setSignals(signals) { window.testDfuSignals.push([this.baudRate, signals.dataTerminalReady]); },
             async close() { window.testDfuClosed = true; },
         };
         Object.defineProperty(navigator, 'serial', {
@@ -617,6 +619,7 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
     page.locator("#flashBtn").click()
     expect(page.locator("#flashStatusText")).to_contain_text("Flash complete")
     assert page.evaluate("window.testDfuPackets") == [3, 1, 4, 5]
+    assert page.evaluate("window.testDfuSignals") == [[1200, True], [1200, False], [115200, True]]
     assert page.evaluate("window.testDfuStart.slice(4, 16)") == [4, 0, 0, 0] + [0] * 8
     assert page.evaluate("window.testDfuBaud") == 115200
     assert page.evaluate("window.testDfuClosed")

@@ -1660,6 +1660,8 @@
       consoleLog('[dfu] Opening port at 1200 baud…\n', 'sys');
       await port.open({ baudRate: 1200 });
       portOpened = true;
+      await port.setSignals({ dataTerminalReady: true });
+      await new Promise(r => setTimeout(r, 100));
       await port.setSignals({ dataTerminalReady: false });
       // Brief pause so the nRF52 bootloader can register the DTR transition before the port closes
       await new Promise(r => setTimeout(r, 200));
