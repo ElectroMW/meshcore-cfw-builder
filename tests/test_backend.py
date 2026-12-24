@@ -1334,6 +1334,17 @@ def test_prebuilt_catalog_serves_only_matching_release_assets(client, monkeypatc
     legacy_uf2 = "Xiao_nrf52_repeater-v1.19.0-a292187.uf2"
     pico = "PicoW_repeater-v1.19.0.uf2"
     seed = "Xiao_nrf52_repeater_ota-v1.19.0-seed.zip"
+    ble = "T_Beam_S3_Supreme_SX1262_companion_radio_ble--esp32.bin"
+    hardware_variant = "LilyGo_T3_STM32_repeater_ina219--stm32.hex"
+    custom_only = [
+        "T_Beam_S3_Supreme_SX1262_companion_radio_wifi--esp32.bin",
+        "LilyGo_TBeam_1W_companion_radio_wifi-v1.19.0-merged.bin",
+        "RAK_4631_repeater_bridge_rs232_serial1--nrf52.uf2",
+        "Heltec_v3_repeater_bridge_espnow-v1.19.0-merged.bin",
+        "Heltec_v3_repeater_observer--esp32.bin",
+        "Example_repeater_room_hybrid--esp32.bin",
+        "Xiao_nrf52_repeater_ota--nrf52.zip",
+    ]
     package = tmp_path / "firmware.zip"
     make_dfu_zip(package)
     urls = []
@@ -1351,7 +1362,8 @@ def test_prebuilt_catalog_serves_only_matching_release_assets(client, monkeypatc
                 {"name": name, "state": "uploaded", "size": 100}
                 for name in [uf2, dfu, other, merged, legacy_zip, legacy_uf2, pico, seed,
                              "Heltec_v3_repeater-v1.19.0-a292187.bin", "another_repeater-v1.19.0.bin",
-                             "firmwares-v1.19.0.zip", "old.bin", "bad--esp32.zip"]
+                             "firmwares-v1.19.0.zip", "old.bin", "bad--esp32.zip",
+                             ble, hardware_variant, *custom_only]
             ]
             assets.append({"name": "inactive--esp32.bin", "state": "new", "size": 100})
             return io.BytesIO(json.dumps({"tag_name": tag, "draft": False, "assets": assets}).encode())
@@ -1366,16 +1378,19 @@ def test_prebuilt_catalog_serves_only_matching_release_assets(client, monkeypatc
     assert [family["releases"] for family in families] == [["bbn-brew-v0.3.3"], [], [tag]]
     targets = client.get(f"/api/prebuilt/{tag}").json["targets"]
     assert [board["assets"] for board in targets] == [
-        {"bin": merged}, {"bin": other}, {"uf2": pico},
-        {"zip": dfu, "uf2": uf2}, {"zip": legacy_zip, "uf2": legacy_uf2},
+        {"bin": merged}, {"bin": other}, {"hex": hardware_variant}, {"uf2": pico},
+        {"zip": dfu, "uf2": uf2}, {"bin": ble}, {"zip": legacy_zip, "uf2": legacy_uf2},
     ]
-    assert all(board["label"].endswith("· Repeater") for board in targets)
+    assert targets[0]["label"].endswith("· Repeater")
+    assert next(board for board in targets if board["assets"] == {"bin": ble})["label"].endswith("· Companion Radio – BLE")
     assert next(board for board in targets if board["env"] == "PicoW_repeater")["arch"] == "uf2"
     assert client.get(f"/api/prebuilt/{tag}/{uf2}").data == b"UF2"
     assert client.get(f"/api/prebuilt/{tag}/{dfu}?format=serial-dfu").data == b"\x0b\x00\x00\x00init packetapplication"
     assert client.get(f"/api/prebuilt/{tag}/{legacy_zip}?format=serial-dfu").data == b"\x0b\x00\x00\x00init packetapplication"
     assert client.get(f"/api/prebuilt/{tag}/{uf2}?format=serial-dfu").status_code == 422
     assert client.get(f"/api/prebuilt/{tag}/{seed}").status_code == 404
+    for filename in custom_only:
+        assert client.get(f"/api/prebuilt/{tag}/{filename}").status_code == 404
     assert client.get(f"/api/prebuilt/{tag}/Heltec_v3_repeater-v1.19.0-a292187.bin").status_code == 404
     assert client.get(f"/api/prebuilt/{tag}/unknown--esp32.bin").status_code == 404
     assert client.get("/api/prebuilt/v1.1.0").status_code == 404

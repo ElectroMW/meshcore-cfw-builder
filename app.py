@@ -300,7 +300,8 @@ LEGACY_PREBUILT_ASSET = re.compile(
     r"(?P<env>[A-Za-z0-9_-]{1,100}?)-(?P<version>v[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-.][A-Za-z0-9]+)*?)"
     r"(?P<merged>-merged)?\.(?P<format>bin|zip|uf2|hex)", re.IGNORECASE,
 )
-LEGACY_PREBUILT_ROLE = re.compile(r"[-_](?:repeater|room_server|companion_radio_(?:ble|wifi|usb))(?:_[A-Za-z0-9_-]+)?$", re.IGNORECASE)
+PREBUILT_ROLE = re.compile(r"[-_](?:companion_radio_(?:usb|ble)|room_server|repeater(?:_.+)?)$", re.IGNORECASE)
+CUSTOM_REPEATER_ROLE = re.compile(r"[-_]repeater_(?:bridge|observer|room_hybrid)(?:_|$)", re.IGNORECASE)
 PREBUILT_FORMATS = {"esp32": {"bin"}, "nrf52": {"zip", "uf2", "hex"},
                     "rp2040": {"uf2"}, "stm32": {"hex", "bin"}}
 PREBUILT_LIMIT = 16 * 1024**2
@@ -310,6 +311,11 @@ PREBUILT_CACHE = {}
 def _prebuilt_family(tag):
     return next((key for key, (_, prefix) in PREBUILT_FAMILIES.items()
                  if re.fullmatch(re.escape(prefix) + r"[0-9][A-Za-z0-9._-]{0,79}", tag)), None)
+
+
+def _is_prebuilt_target(env):
+    return (PREBUILT_ROLE.search(env) is not None and
+            CUSTOM_REPEATER_ROLE.search(env) is None and not env.lower().endswith("_ota"))
 
 
 def _prebuilt_targets(tag):
@@ -346,12 +352,11 @@ def _prebuilt_targets(tag):
             match = LEGACY_PREBUILT_ASSET.fullmatch(filename)
             if match:
                 env, version, merged, kind = match.group("env", "version", "merged", "format")
-                if (LEGACY_PREBUILT_ROLE.search(env) and not env.lower().endswith("_ota") and
-                        not version.lower().endswith("-seed")):
+                if _is_prebuilt_target(env) and not version.lower().endswith("-seed"):
                     legacy.setdefault(env, {}).setdefault(version, {})["merged" if merged else kind] = filename
             continue
         env, arch, kind = match.group("env", "arch", "format")
-        if kind not in PREBUILT_FORMATS[arch]:
+        if not _is_prebuilt_target(env) or kind not in PREBUILT_FORMATS[arch]:
             continue
         target = targets.setdefault(env, {"env": env, "arch": arch, "assets": {}})
         if target["arch"] != arch:
