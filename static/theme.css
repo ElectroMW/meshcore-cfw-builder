@@ -1,0 +1,88 @@
+:root {
+  color-scheme: dark;
+  --bg: #0d1726;
+  --surface: #15243a;
+  --surface2: #101e32;
+  --border: #2b415b;
+  --control-border: #68829e;
+  --accent: #a8d8fb;
+  --accent-dark: #c3e4ff;
+  --on-accent: #13263e;
+  --selected: #203b58;
+  --selected-border: #6db2ea;
+  --focus: #7dcaff;
+  --success: #7ce7d3;
+  --on-success: #0d2929;
+  --error: #ff8c96;
+  --warn: #ffce77;
+  --on-warn: #31220d;
+  --text: #e9f0fb;
+  --text-muted: #a9bdd3;
+  --terminal: #101e32;
+  --ini-section: #d8adf2;
+  --ini-key: #8ad3ed;
+  --ini-value: #c3e88d;
+  --ini-flag: #ffcb6b;
+  --mast: #15243b;
+  --mast-edge: #29415c;
+  --mast-title: #f7fbff;
+  --mast-muted: #c4d3e5;
+  --mast-rail: #0e1a2d;
+  --mast-active: #304969;
+  --keyline: #4ddcca;
+  --shadow: none;
+  --mono: 'IBM Plex Mono', 'Cascadia Code', Consolas, monospace;
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  --bg: #f2f5fa;
+  --surface: #fff;
+  --surface2: #f5f8fc;
+  --border: #d5dfea;
+  --control-border: #8599af;
+  --accent: #144e85;
+  --accent-dark: #0d416f;
+  --on-accent: #fff;
+  --selected: #e9f3fe;
+  --selected-border: #3774a8;
+  --focus: #1469a8;
+  --success: #00655a;
+  --on-success: #fff;
+  --error: #a8273b;
+  --warn: #805005;
+  --on-warn: #fff;
+  --text: #172a42;
+  --text-muted: #4d6179;
+  --terminal: #edf3fa;
+  --ini-section: #67408d;
+  --ini-key: #145d79;
+  --ini-value: #325f1c;
+  --ini-flag: #805005;
+  --shadow: 0 3px 14px rgb(21 40 68 / .06);
+}
+
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+header :focus-visible { outline-color: var(--keyline); }
+.brand-icon { display: block; flex: none; width: 36px; height: 36px; border-radius: 8px; }
+.theme-selector {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
+  background: var(--mast-rail);
+  border: 1px solid #536f8c;
+  border-radius: 8px;
+}
+.theme-selector button {
+  display: grid;
+  place-items: center;
+  min-width: 34px;
+  min-height: 34px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--mast-muted);
+  cursor: pointer;
+}
+.theme-selector button[aria-pressed='true'] { color: var(--mast-title); background: var(--mast-active); }
+.theme-selector button:hover { color: var(--mast-title); }

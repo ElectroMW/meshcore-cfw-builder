@@ -4,23 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>MeshCore Custom Firmware Flasher and Builder</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='36' height='36' viewBox='0 0 36 36' fill='none'%3E%3Ccircle cx='18' cy='18' r='17' stroke='%234f8ef7' stroke-width='2'/%3E%3Ccircle cx='9' cy='18' r='3' fill='%234f8ef7'/%3E%3Ccircle cx='18' cy='9' r='3' fill='%234f8ef7'/%3E%3Ccircle cx='27' cy='18' r='3' fill='%234f8ef7'/%3E%3Ccircle cx='18' cy='27' r='3' fill='%234f8ef7'/%3E%3Cline x1='9' y1='18' x2='18' y2='9' stroke='%234f8ef7' stroke-width='1.5'/%3E%3Cline x1='18' y1='9' x2='27' y2='18' stroke='%234f8ef7' stroke-width='1.5'/%3E%3Cline x1='27' y1='18' x2='18' y2='27' stroke='%234f8ef7' stroke-width='1.5'/%3E%3Cline x1='18' y1='27' x2='9' y2='18' stroke='%234f8ef7' stroke-width='1.5'/%3E%3C/svg%3E">
   <script src="https://cdnjs.cloudflare.com/ajax/libs/crypto-js/4.1.1/crypto-js.min.js"></script>
+  {% include "_theme_head.html" %}
   <style>
-    :root {
-      --bg: #0f1117;
-      --surface: #1a1d27;
-      --surface2: #22263a;
-      --border: #2e3348;
-      --accent: #4f8ef7;
-      --accent-dark: #3a72d8;
-      --success: #34d399;
-      --error: #f87171;
-      --warn: #fbbf24;
-      --text: #e2e8f0;
-      --text-muted: #8892a4;
-      --mono: 'Cascadia Code', 'Fira Code', 'Consolas', monospace;
-    }
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background: var(--bg);
@@ -31,27 +17,28 @@
 
     /* ── Header ── */
     header {
-      background: var(--surface);
-      border-bottom: 1px solid var(--border);
+      background: var(--mast);
+      color: var(--mast-title);
+      border-bottom: 1px solid var(--mast-edge);
       padding: 1rem 2rem;
       display: flex;
       align-items: center;
       gap: 1rem;
     }
     header svg { flex-shrink: 0; }
-    header h1 { font-size: 1.3rem; font-weight: 700; }
-    header p  { font-size: 0.8rem; color: var(--text-muted); }
+    header h1 { font-size: clamp(1.25rem, 3vw, 2rem); font-weight: 750; letter-spacing: -.025em; }
+    header p  { font-size: 0.88rem; color: var(--mast-muted); }
     .github-link {
       margin-left: auto;
       font-size: 0.8rem;
-      color: var(--text-muted);
+      color: var(--mast-muted);
       text-decoration: none;
       display: flex;
       align-items: center;
       gap: 0.4rem;
     }
     .github-link[hidden] { display: none; }
-    .github-link:hover { color: var(--accent); }
+    .github-link:hover { color: var(--mast-title); }
 
     /* ── Layout ── */
     .main {
@@ -59,7 +46,7 @@
       margin: 0 auto;
       padding: 2rem;
       display: grid;
-      grid-template-columns: 360px minmax(0, 1fr);
+      grid-template-columns: minmax(330px, 1fr) minmax(0, .96fr);
       gap: 1.5rem;
       align-items: start;
     }
@@ -73,6 +60,7 @@
       border: 1px solid var(--border);
       border-radius: 12px;
       padding: 1.5rem;
+      box-shadow: var(--shadow);
     }
     .card-title {
       font-size: 0.75rem;
@@ -103,6 +91,7 @@
       outline: none;
     }
     select:focus, input:focus { border-color: var(--accent); }
+    select:focus-visible, input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
     select { cursor: pointer; }
 
     /* role / firmware-type dropdown field */
@@ -174,7 +163,7 @@
       background: var(--accent);
       border: none;
       border-radius: 9px;
-      color: #fff;
+      color: var(--on-accent);
       font-size: 1rem;
       font-weight: 700;
       padding: 0.85rem;
@@ -213,7 +202,7 @@
       padding: 0.55rem 0.85rem;
       border-radius: 6px;
       background: var(--accent);
-      color: #0f1117;
+      color: var(--on-accent);
       font-weight: 700;
       text-decoration: none;
     }
@@ -245,7 +234,7 @@
     .status-error   { background: color-mix(in srgb, var(--error) 20%, transparent); color: var(--error); }
 
     .log-box {
-      background: #0a0b10;
+      background: var(--terminal);
       border: 1px solid var(--border);
       border-radius: 9px;
       font-family: var(--mono);
@@ -254,7 +243,7 @@
       height: 480px;
       overflow-y: auto;
       padding: 1rem;
-      color: #a8b4c8;
+      color: var(--text);
       white-space: pre-wrap;
       word-break: break-all;
     }
@@ -270,7 +259,7 @@
       background: var(--success);
       border: none;
       border-radius: 9px;
-      color: #0a2a1a;
+      color: var(--on-success);
       font-size: 0.95rem;
       font-weight: 700;
       padding: 0.85rem;
@@ -344,7 +333,7 @@
       background: var(--success);
       border: none;
       border-radius: 9px;
-      color: #0a2a1a;
+      color: var(--on-success);
       font-size: 0.95rem;
       font-weight: 700;
       padding: 0.85rem;
@@ -363,7 +352,7 @@
       background: var(--warn);
       border: none;
       border-radius: 9px;
-      color: #1a1200;
+      color: var(--on-warn);
       font-size: 0.95rem;
       font-weight: 700;
       padding: 0.85rem;
@@ -456,7 +445,7 @@
       color: var(--accent);
     }
     .debug-code {
-      background: #0a0b10;
+      background: var(--terminal);
       border: 1px solid var(--border);
       border-radius: 9px;
       font-family: var(--mono);
@@ -465,16 +454,16 @@
       height: 360px;
       overflow: auto;
       padding: 0.9rem 1rem;
-      color: #a8b4c8;
+      color: var(--text);
       white-space: pre;
       word-break: normal;
       counter-reset: line;
     }
-    .debug-code .ini-comment  { color: #556070; }
-    .ini-section  { color: #c792ea; font-weight: 600; }
-    .ini-key      { color: #7ec8e3; }
-    .ini-value    { color: #c3e88d; }
-    .ini-flag     { color: #ffcb6b; }
+    .debug-code .ini-comment  { color: var(--text-muted); }
+    .ini-section  { color: var(--ini-section); font-weight: 600; }
+    .ini-key      { color: var(--ini-key); }
+    .ini-value    { color: var(--ini-value); }
+    .ini-flag     { color: var(--ini-flag); }
 
     /* ── Serial console ── */
     .console-panel {
@@ -483,7 +472,7 @@
     .console-panel.visible { display: block; }
 
     .console-box {
-      background: #0a0b10;
+      background: var(--terminal);
       border: 1px solid var(--border);
       border-radius: 9px;
       font-family: var(--mono);
@@ -492,11 +481,11 @@
       height: 320px;
       overflow-y: auto;
       padding: 1rem;
-      color: #a8b4c8;
+      color: var(--text);
       white-space: pre-wrap;
       word-break: break-all;
     }
-    .console-box .rx  { color: #a8b4c8; }
+    .console-box .rx  { color: var(--text); }
     .console-box .sys { color: var(--accent); font-style: italic; }
     .console-box .err { color: var(--error); }
 
@@ -504,7 +493,7 @@
     .spinner {
       width: 16px; height: 16px;
       border: 2.5px solid rgba(255,255,255,0.3);
-      border-top-color: #fff;
+      border-top-color: currentColor;
       border-radius: 50%;
       animation: spin 0.7s linear infinite;
       display: none;
@@ -565,29 +554,23 @@
     border-radius: 8px;
     cursor: pointer;
   }
-  .firmware-modes label:has(input:checked) { border-color: var(--accent); }
+  .firmware-modes label:has(input:checked) {
+    border-color: var(--selected-border);
+    background: var(--selected);
+    color: var(--accent);
+  }
 </style>
 </head>
 <body>
 
 <header>
-  <!-- MeshCore logo approx -->
-  <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
-    <circle cx="18" cy="18" r="17" stroke="#4f8ef7" stroke-width="2"/>
-    <circle cx="9"  cy="18" r="3" fill="#4f8ef7"/>
-    <circle cx="18" cy="9"  r="3" fill="#4f8ef7"/>
-    <circle cx="27" cy="18" r="3" fill="#4f8ef7"/>
-    <circle cx="18" cy="27" r="3" fill="#4f8ef7"/>
-    <line x1="9" y1="18" x2="18" y2="9"  stroke="#4f8ef7" stroke-width="1.5"/>
-    <line x1="18" y1="9"  x2="27" y2="18" stroke="#4f8ef7" stroke-width="1.5"/>
-    <line x1="27" y1="18" x2="18" y2="27" stroke="#4f8ef7" stroke-width="1.5"/>
-    <line x1="18" y1="27" x2="9"  y2="18" stroke="#4f8ef7" stroke-width="1.5"/>
-  </svg>
+  <img class="brand-icon" src="{{ url_for('static', filename='favicon.png') }}" alt="">
   <div>
     <h1>MeshCore Custom Firmware Flasher and Builder</h1>
     <p>Select your hardware, choose a firmware type, customise settings, then build &amp; flash</p>
   </div>
   <div class="header-links">
+  {% include "_theme_switch.html" %}
   <a class="github-link" href="/privacy">
     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
     Privacy

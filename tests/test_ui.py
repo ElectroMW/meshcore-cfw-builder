@@ -133,6 +133,29 @@ class TestPageLoad:
             "Select your hardware, choose a firmware type, customise settings, then build & flash"
         )
 
+    def test_theme_defaults_dark_and_remembers_selection(self, page: Page, server_url: str):
+        page.emulate_media(color_scheme="light")
+        page.goto(server_url + "/?mode=custom")
+        dark = page.get_by_role("button", name="Dark mode", exact=True)
+        light = page.get_by_role("button", name="Light mode", exact=True)
+        root = page.locator("html")
+
+        expect(root).to_have_css("color-scheme", "dark")
+        expect(dark).to_have_attribute("aria-pressed", "true")
+        for button in (dark, light):
+            expect(button.locator("svg")).to_be_visible()
+            expect(button).to_have_text("")
+
+        light.click()
+        expect(root).to_have_css("color-scheme", "light")
+        page.reload()
+        expect(light).to_have_attribute("aria-pressed", "true")
+        expect(root).to_have_css("color-scheme", "light")
+        expect(page.get_by_role("button", name="Copy Link")).to_be_visible()
+
+        dark.click()
+        expect(root).to_have_css("color-scheme", "dark")
+
     def test_build_button_present(self, page: Page, server_url: str):
         page.goto(server_url + "/?mode=custom")
         build_btn = page.locator("#buildBtn")
