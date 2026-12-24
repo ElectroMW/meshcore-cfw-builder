@@ -1,4 +1,4 @@
-# MeshCore CFW Builder
+# MeshCore Custom Firmware Flasher and Builder
 
 Open the [MeshCore flasher](https://meshcore-flasher.thebuzzard.uk/) and choose a firmware type, release tag, and board or role. **Flash a prebuilt image** is the default. It loads firmware attached to a published release and offers USB flashing or the board's download files. A release without images can still be built from its tagged source.
 
@@ -22,7 +22,7 @@ In Chrome or Edge, connect the board over USB, choose **Enter DFU Mode**, then c
 
 If either USB step fails, the builder opens **Use a UF2 file instead** when a UF2 is available. On boards that use a double reset, tap **RESET** twice quickly, wait for the bootloader drive, and copy the UF2 file onto it. **Other firmware files** holds the original DFU ZIP and HEX when available. Browsers without Web Serial get a download-first flow.
 
-![MeshCore CFW Builder](Screenshot.png)
+![MeshCore Custom Firmware Flasher and Builder](Screenshot.png)
 
 ## Custom build flags
 

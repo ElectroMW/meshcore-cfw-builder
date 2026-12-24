@@ -124,13 +124,14 @@ def inject_esp32_job(tmp_path):
 # ── Page-level tests ──────────────────────────────────────────────────────────
 
 class TestPageLoad:
-    def test_title_contains_meshcore(self, page: Page, server_url: str):
+    def test_page_title_and_heading(self, page: Page, server_url: str):
         page.goto(server_url + "/?mode=custom")
-        expect(page).to_have_title("MeshCore Custom Firmware Builder")
-
-    def test_header_visible(self, page: Page, server_url: str):
-        page.goto(server_url + "/?mode=custom")
-        expect(page.locator("header h1")).to_be_visible()
+        name = "MeshCore Custom Firmware Flasher and Builder"
+        expect(page).to_have_title(name)
+        expect(page.get_by_role("heading", level=1, name=name)).to_be_visible()
+        expect(page.locator("header p")).to_have_text(
+            "Select your hardware, choose a firmware type, customise settings, then build & flash"
+        )
 
     def test_build_button_present(self, page: Page, server_url: str):
         page.goto(server_url + "/?mode=custom")
