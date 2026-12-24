@@ -6,7 +6,9 @@ The builder compiles firmware with PlatformIO, streams build logs, and offers fi
 
 ### nRF52 DFU
 
-For supported nRF52 boards, build the firmware and download the Intel HEX file. On boards that support a 1200-baud USB reset, **Enter DFU Mode** in Chrome or Edge can reboot the board into its bootloader. Use the board's documented update tool and firmware format to install the update. When PlatformIO generates a DFU ZIP for the selected board, the builder offers that package alongside the HEX download. Use the ZIP with a compatible DFU tool.
+In Chrome or Edge, connect the board over USB, choose **Enter DFU Mode**, then click **Flash Device via USB** and select the bootloader port. For boards that require a manual reset, follow their bootloader instructions before selecting the port.
+
+If either USB step fails, the builder opens **Use a UF2 file instead** when a UF2 is available. On boards that use a double reset, tap **RESET** twice quickly, wait for the bootloader drive, and copy the UF2 file onto it. **Other firmware files** holds the original DFU ZIP and HEX when available. Browsers without Web Serial get a download-first flow.
 
 ![MeshCore CFW Builder](Screenshot.png)
 
@@ -46,3 +48,15 @@ For local development, run `pip install -r requirements.txt` and `python app.py`
 Changes to `main` are deployed after the automated backend and browser tests pass. Releases wait for queued and running firmware builds to finish. Routine cleanup clears temporary PlatformIO data while the builder is idle and keeps installed toolchains.
 
 Default firmware is cached by source revision and target, and eligible builds can reuse compiled objects. Firmware with custom flags is built separately because those flags can contain credentials. Build job URLs are temporary.
+
+
+### Firmware cache limits
+
+The builder checks the cached firmware every five minutes and before writing
+a new cache entry. It expires unused entries after 14 days and evicts the
+oldest entries first to stay under 256 MiB or regain a 2 GiB free-space
+reserve. Tune those defaults with `MESHCORE_FIRMWARE_CACHE_DAYS`,
+`MESHCORE_FIRMWARE_CACHE_MIB`, and `MESHCORE_CACHE_MIN_FREE_MIB`.
+Cached downloads stay available to jobs already handed to browsers. Finished
+jobs that have not been downloaded expire after 30 minutes. The host's
+existing PlatformIO maintenance still manages the separate compiler caches.

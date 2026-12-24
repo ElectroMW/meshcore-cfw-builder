@@ -321,6 +321,9 @@ def test_clear_log_leaves_downloads_and_flash_controls(page, server_url):
         for (const id of ['flashContainer', 'consolePanel', 'downloadBtn', 'downloadZipBtn']) {
             document.getElementById(id).classList.add('visible');
         }
+        const otherFirmware = document.getElementById('otherFirmware');
+        otherFirmware.hidden = false;
+        otherFirmware.open = true;
         window._flashBuffer = new ArrayBuffer(16);
     }""")
     page.locator(".log-header").get_by_role("button", name="Clear log").click()
@@ -549,3 +552,132 @@ def test_mobile_source_controls_fit_and_branch_hash_links_to_github(page, server
     expect(link).to_have_attribute("title", f"Open {branch} on GitHub in a new tab · {commit}")
     expect(page.locator("#branchSelect")).to_have_value(branch)
     assert page.evaluate("document.documentElement.scrollWidth") == width
+
+
+def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_url, tmp_path):
+    job_id = inject_nrf52_job(tmp_path)
+    uf2 = tmp_path / "firmware.uf2"
+    uf2.write_bytes(b"UF2")
+    app_module.builds[job_id]["uf2_path"] = str(uf2)
+    page.goto(server_url)
+    page.evaluate("""async jobId => {
+        currentArch = 'esp32';
+        window.testDfuPackets = [];
+        window.testDfuClosed = false;
+        let inputController;
+        const port = {
+            async open(options) {
+                if (options.baudRate === 1200) window.testResetBaud = options.baudRate;
+                else window.testDfuBaud = options.baudRate;
+                this.readable = new ReadableStream({start(controller) { inputController = controller; }});
+                this.writable = new WritableStream({write(bytes) {
+                    const frame = [];
+                    for (let i = 1; i < bytes.length - 1; ++i) {
+                        frame.push(bytes[i] === 0xdb ? (bytes[++i] === 0xdc ? 0xc0 : 0xdb) : bytes[i]);
+                    }
+                    const body = frame.slice(4, -2);
+                    window.testDfuPackets.push(body[0]);
+                    if (body[0] === 3) window.testDfuStart = body;
+                    const ack = (((frame[0] & 7) + 1) % 8) << 3;
+                    inputController.enqueue(new Uint8Array([0xc0, ack, 0]));
+                    inputController.enqueue(new Uint8Array([0, (-ack) & 255, 0xc0]));
+                }});
+            },
+            async setSignals() {},
+            async close() { window.testDfuClosed = true; },
+        };
+        Object.defineProperty(navigator, 'serial', {
+            configurable: true, value: {async requestPort() { return port; }},
+        });
+        const status = await (await fetch('/api/status/' + jobId)).json();
+        await checkFinalStatus(jobId, status);
+    }""", job_id)
+    expect(page.locator("#flashNote")).to_contain_text("Recommended: click Enter DFU Mode")
+    expect(page.locator("#downloadBtn")).not_to_be_visible()
+    expect(page.locator("#downloadUf2Btn")).not_to_be_visible()
+    page.get_by_text("Use a UF2 file instead", exact=True).click()
+    expect(page.locator("#uf2Fallback")).to_contain_text("Tap RESET twice quickly")
+    expect(page.locator("#downloadZipBtn")).not_to_be_visible()
+    expect(page.locator("#downloadHexBtn")).not_to_be_visible()
+    with page.expect_download() as download:
+        page.get_by_role("button", name="Download UF2", exact=True).click()
+    assert download.value.suggested_filename == "meshcore_rak4631_repeater.uf2"
+    page.get_by_text("Other firmware files", exact=True).click()
+    expect(page.locator("#downloadZipBtn")).to_be_visible()
+    expect(page.locator("#downloadHexBtn")).to_be_visible()
+    with page.expect_download() as download:
+        page.locator("#downloadZipBtn").click()
+    assert download.value.suggested_filename == "meshcore_rak4631_repeater.zip"
+    with page.expect_download() as download:
+        page.locator("#downloadHexBtn").click()
+    assert download.value.suggested_filename == "meshcore_rak4631_repeater.hex"
+    page.locator("#dfuBtn").click()
+    expect(page.locator("#flashStatusText")).to_contain_text("select the new port")
+    assert page.evaluate("window.testResetBaud") == 1200
+    page.locator("#flashBtn").click()
+    expect(page.locator("#flashStatusText")).to_contain_text("Flash complete")
+    assert page.evaluate("window.testDfuPackets") == [3, 1, 4, 5]
+    assert page.evaluate("window.testDfuStart.slice(4, 16)") == [4, 0, 0, 0] + [0] * 8
+    assert page.evaluate("window.testDfuBaud") == 115200
+    assert page.evaluate("window.testDfuClosed")
+
+
+@pytest.mark.parametrize("has_zip", [True, False])
+def test_nrf52_keeps_a_primary_download_when_uf2_is_unavailable(page, server_url, tmp_path, has_zip):
+    job_id = inject_nrf52_job(tmp_path)
+    if not has_zip:
+        app_module.builds[job_id]["zip_path"] = None
+    page.goto(server_url)
+    page.evaluate("""async jobId => {
+        Object.defineProperty(navigator, 'serial', {configurable: true, value: undefined});
+        const status = await (await fetch('/api/status/' + jobId)).json();
+        await checkFinalStatus(jobId, status);
+    }""", job_id)
+
+    expect(page.locator("#downloadBtn")).to_have_text("Download DFU ZIP" if has_zip else "Download HEX")
+    expect(page.locator("#downloadBtn")).to_be_visible()
+    expect(page.locator("#downloadNote")).not_to_be_visible()
+    if has_zip:
+        expect(page.locator("#otherFirmware")).to_be_visible()
+        expect(page.locator("#downloadHexBtn")).not_to_be_visible()
+        page.get_by_text("Other firmware files", exact=True).click()
+        expect(page.locator("#downloadHexBtn")).to_be_visible()
+    else:
+        expect(page.locator("#otherFirmware")).not_to_be_visible()
+
+@pytest.mark.parametrize("button", ["#dfuBtn", "#flashBtn"])
+def test_nrf52_usb_failure_opens_uf2_instructions(page, server_url, tmp_path, button):
+    job_id = inject_nrf52_job(tmp_path)
+    uf2 = tmp_path / "firmware.uf2"
+    uf2.write_bytes(b"UF2")
+    app_module.builds[job_id]["uf2_path"] = str(uf2)
+    page.goto(server_url)
+    page.evaluate("""async jobId => {
+        Object.defineProperty(navigator, 'serial', {
+            configurable: true,
+            value: { async requestPort() { throw new Error('USB port unavailable'); } },
+        });
+        const status = await (await fetch('/api/status/' + jobId)).json();
+        await checkFinalStatus(jobId, status);
+    }""", job_id)
+    expect(page.locator("#downloadUf2Btn")).not_to_be_visible()
+    page.locator(button).click()
+    expect(page.locator("#flashStatusText")).to_contain_text("USB port unavailable")
+    expect(page.locator("#downloadUf2Btn")).to_be_visible()
+    expect(page.locator("#uf2Fallback")).to_contain_text("Tap RESET twice quickly")
+
+
+def test_nrf52_uf2_is_primary_when_browser_has_no_web_serial(page, server_url, tmp_path):
+    job_id = inject_nrf52_job(tmp_path)
+    uf2 = tmp_path / "firmware.uf2"
+    uf2.write_bytes(b"UF2")
+    app_module.builds[job_id]["uf2_path"] = str(uf2)
+    page.goto(server_url)
+    page.evaluate("""async jobId => {
+        Object.defineProperty(navigator, 'serial', {configurable: true, value: undefined});
+        const status = await (await fetch('/api/status/' + jobId)).json();
+        await checkFinalStatus(jobId, status);
+    }""", job_id)
+    expect(page.locator("#flashBtn")).not_to_be_visible()
+    expect(page.locator("#downloadBtn")).to_have_text("Download UF2")
+    expect(page.locator("#downloadNote")).to_contain_text("Tap RESET twice quickly")

@@ -1232,3 +1232,93 @@ def test_release_download_uses_tag_as_version():
     assert app_module._env_filename(
         "heltec_v3_repeater", source="release:repeater-v1.19.0", revision="a1b2c3d000",
     ) == "meshcore_heltec_v3_repeater_upstream-release_repeater-v1.19.0_a1b2c3d.bin"
+
+
+def test_nrf52_auxiliary_artifacts_remain_available_until_primary_download(client, done_nrf52_job, tmp_path):
+    uf2 = tmp_path / "firmware.uf2"
+    uf2.write_bytes(b"uf2 image")
+    app_module.builds[done_nrf52_job]["uf2_path"] = str(uf2)
+    status = client.get(f"/api/status/{done_nrf52_job}").get_json()
+    assert status["arch"] == ARCH_NRF52
+    assert status["uf2_filename"].endswith(".uf2")
+    assert client.get(f"/api/download_uf2/{done_nrf52_job}").data == uf2.read_bytes()
+    serial = client.get(f"/api/serial_dfu/{done_nrf52_job}")
+    assert serial.data == len(b"init packet").to_bytes(4, "little") + b"init packetapplication"
+    assert client.get(f"/api/firmware/{done_nrf52_job}").status_code == 200
+    assert client.get(f"/api/download_uf2/{done_nrf52_job}").status_code == 404
+
+
+def test_cache_cleanup_keeps_a_returned_job_downloadable(client, tmp_path, monkeypatch):
+    import os
+    import time
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(app_module, "BUILD_CACHE_DIR", cache)
+    monkeypatch.setattr(app_module, "BUILD_CACHE", {})
+    monkeypatch.setattr(app_module, "FIRMWARE_CACHE_MIN_FREE", 0)
+    firmware = tmp_path / "firmware.hex"
+    firmware.write_bytes(b"firmware")
+    uf2 = tmp_path / "firmware.uf2"
+    uf2.write_bytes(b"uf2")
+    key = "a" * 64
+    app_module._save_cached_firmware(key, firmware, None, ARCH_NRF52, "board", uf2_path=uf2)
+    job_id = "cache-expiry-test"
+    snapshot = app_module._cached_firmware(key, app_module.BUILDS_DIR / job_id)
+    app_module.builds[job_id] = {**snapshot, "status": "done", "error": None, "finished_at": time.time()}
+
+    stale = time.time() - app_module.FIRMWARE_CACHE_AGE - 1
+    os.utime(cache / key / "result.json", (stale, stale))
+    app_module._prune_results()
+    assert not (cache / key).exists()
+    assert key not in app_module.BUILD_CACHE
+    assert client.get(f"/api/download_uf2/{job_id}").data == b"uf2"
+    assert client.get(f"/api/firmware/{job_id}").data == b"firmware"
+
+
+def test_firmware_cache_budget_evicts_the_oldest_result(tmp_path, monkeypatch):
+    import os
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(app_module, "BUILD_CACHE_DIR", cache)
+    monkeypatch.setattr(app_module, "BUILD_CACHE", {})
+    monkeypatch.setattr(app_module, "FIRMWARE_CACHE_MIN_FREE", 0)
+    monkeypatch.setattr(app_module, "FIRMWARE_CACHE_MAX", 4000)
+    firmware = tmp_path / "firmware.bin"
+    firmware.write_bytes(bytes(2500))
+    older, newer = "a" * 64, "b" * 64
+    app_module._save_cached_firmware(older, firmware, None, ARCH_ESP32, "board")
+    app_module._save_cached_firmware(newer, firmware, None, ARCH_ESP32, "board")
+    assert not (cache / older).exists()
+    assert (cache / newer / "firmware.bin").is_file()
+    assert app_module._cached_firmware(older) is None
+
+
+def test_firmware_cache_reclaims_space_below_the_reserve(tmp_path, monkeypatch):
+    from collections import namedtuple
+    import os
+    import time
+
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(app_module, "BUILD_CACHE_DIR", cache)
+    monkeypatch.setattr(app_module, "BUILD_CACHE", {})
+    monkeypatch.setattr(app_module, "FIRMWARE_CACHE_MIN_FREE", 0)
+    firmware = tmp_path / "firmware.bin"
+    firmware.write_bytes(b"firmware")
+    older, newer = "a" * 64, "b" * 64
+    for key in (older, newer):
+        app_module._save_cached_firmware(key, firmware, None, ARCH_ESP32, "board")
+    old_time = time.time() - 60
+    os.utime(cache / older / "result.json", (old_time, old_time))
+    monkeypatch.setattr(app_module, "FIRMWARE_CACHE_MIN_FREE", 1000)
+    Usage = namedtuple("Usage", "total used free")
+
+    def disk_usage(_):
+        return Usage(10000, 9500, 500) if (cache / older).exists() else Usage(10000, 8500, 1500)
+
+    monkeypatch.setattr(app_module.shutil, "disk_usage", disk_usage)
+    app_module._prune_results()
+    assert not (cache / older).exists()
+    assert (cache / newer).is_dir()

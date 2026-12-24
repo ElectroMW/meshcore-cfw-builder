@@ -13,6 +13,7 @@ import uuid
 import zipfile
 import shutil
 import subprocess
+import sys
 import threading
 import tempfile
 import time
@@ -81,9 +82,14 @@ BUILD_CACHE: dict[str, dict] = {}
 BUILD_CACHE_LOCK = threading.Lock()
 MAINTENANCE_LOCK_PATH = os.environ.get("MESHCORE_MAINTENANCE_LOCK")
 PIO_OBJECT_CACHE = os.environ.get("MESHCORE_PIO_OBJECT_CACHE")
+FIRMWARE_CACHE_MAX = int(os.environ.get("MESHCORE_FIRMWARE_CACHE_MIB", "256")) * 1024**2
+FIRMWARE_CACHE_AGE = int(os.environ.get("MESHCORE_FIRMWARE_CACHE_DAYS", "14")) * 86400
+FIRMWARE_CACHE_MIN_FREE = int(os.environ.get("MESHCORE_CACHE_MIN_FREE_MIB", "2048")) * 1024**2
+RESULT_LIFETIME = 30 * 60
+ARTIFACT_PATHS = ("bin_path", "zip_path", "uf2_path")
 
 
-def _cached_firmware(key):
+def _cached_firmware(key, job_dir=None):
     with BUILD_CACHE_LOCK:
         cached = BUILD_CACHE.get(key)
         if cached is None:
@@ -93,20 +99,92 @@ def _cached_firmware(key):
                 return None
         if not Path(cached["bin_path"]).is_file():
             return None
-        if cached.get("zip_path") and not Path(cached["zip_path"]).is_file():
+        if any(cached.get(field) and not Path(cached[field]).is_file() for field in ARTIFACT_PATHS[1:]):
             return None
+        if job_dir is not None:
+            # Cache eviction must not invalidate a job already handed to a browser.
+            snapshot = dict(cached)
+            try:
+                job_dir.mkdir()
+                for field in ARTIFACT_PATHS:
+                    if not cached.get(field):
+                        continue
+                    source = Path(cached[field])
+                    dest = job_dir / source.name
+                    try:
+                        os.link(source, dest)
+                    except OSError:
+                        shutil.copyfile(source, dest)
+                    snapshot[field] = str(dest)
+                metadata = BUILD_CACHE_DIR / key / "result.json"
+                if metadata.exists():
+                    os.utime(metadata)
+            except OSError:
+                shutil.rmtree(job_dir, ignore_errors=True)
+                return None
+            return snapshot
         return cached
 
 
-def _save_cached_firmware(key, bin_path, zip_path, arch, env_id, version=""):
+def _trim_firmware_cache(reserve=0):
+    """Called with BUILD_CACHE_LOCK held."""
+    now = time.time()
+    entries = []
+    for entry in BUILD_CACHE_DIR.iterdir():
+        if not re.fullmatch(r"[a-f0-9]{64}", entry.name) or entry.is_symlink() or not entry.is_dir():
+            continue
+        metadata = entry / "result.json"
+        files = [path for path in entry.iterdir() if path.is_file() and not path.is_symlink()]
+        touched = metadata.stat().st_mtime if metadata in files else entry.stat().st_mtime
+        entries.append((touched, sum(path.stat().st_size for path in files), entry))
+
+    total = sum(size for _, size, _ in entries)
+    free = shutil.disk_usage(BUILD_CACHE_DIR).free
+    for touched, size, entry in sorted(entries):
+        within_budget = total + reserve <= FIRMWARE_CACHE_MAX and free >= FIRMWARE_CACHE_MIN_FREE + reserve
+        if now - touched < FIRMWARE_CACHE_AGE and within_budget:
+            break
+        shutil.rmtree(entry)
+        BUILD_CACHE.pop(entry.name, None)
+        total -= size
+        free = shutil.disk_usage(BUILD_CACHE_DIR).free
+    return total + reserve <= FIRMWARE_CACHE_MAX and free >= FIRMWARE_CACHE_MIN_FREE + reserve
+
+
+def _prune_results():
+    cutoff = time.time() - RESULT_LIFETIME
+    with builds_lock:
+        expired = [job_id for job_id, job in builds.items() if job.get("finished_at", float("inf")) < cutoff]
+        for job_id in expired:
+            del builds[job_id]
+    for job_id in expired:
+        shutil.rmtree(BUILDS_DIR / job_id, ignore_errors=True)
+    with BUILD_CACHE_LOCK:
+        _trim_firmware_cache()
+
+
+def _maintain_results():
+    while True:
+        try:
+            _prune_results()
+        except OSError:
+            app.logger.exception("Could not clean up firmware results")
+        time.sleep(300)
+
+
+def _save_cached_firmware(key, bin_path, zip_path, arch, env_id, version="", uf2_path=None):
     entry = BUILD_CACHE_DIR / key
+    artifacts = list(zip(ARTIFACT_PATHS, (bin_path, zip_path, uf2_path)))
     with BUILD_CACHE_LOCK, tempfile.TemporaryDirectory(dir=BUILD_CACHE_DIR) as staging:
         if (entry / "result.json").exists():
+            return
+        reserve = sum(path.stat().st_size for _, path in artifacts if path is not None)
+        if not _trim_firmware_cache(reserve):
             return
         entry.mkdir(exist_ok=True)
         stage = Path(staging)
         result = {"arch": arch, "env_id": env_id, "zip_path": None, "version": version}
-        for field, path in (("bin_path", bin_path), ("zip_path", zip_path)):
+        for field, path in artifacts:
             if path is not None:
                 dest = entry / path.name
                 shutil.copy2(path, stage / path.name)
@@ -127,7 +205,8 @@ def _build_cache_key(variant: str, firmware_type: str, branch: str, commit: str 
     """
     canonical = json.dumps(
         {"variant": variant, "firmware_type": firmware_type, "branch": branch, "commit": commit,
-         "repo": _firmware_source(branch)[0], "env": env_id, "format": 2 if arch in (ARCH_NRF52, ARCH_RP2040) else 1},
+         "repo": _firmware_source(branch)[0], "env": env_id,
+         "format": 3 if arch == ARCH_NRF52 else 2 if arch == ARCH_RP2040 else 1},
         sort_keys=True,
     )
     return hashlib.sha256(canonical.encode()).hexdigest()
@@ -971,6 +1050,21 @@ def _firmware_artifacts(build_dir: Path, arch: str) -> tuple[Path, Path | None]:
     return firmware, package
 
 
+def _nrf52_uf2(repo_dir: Path, firmware: Path, is_nrf52840: bool) -> Path | None:
+    uf2 = firmware.parent / "firmware.uf2"
+    if uf2.is_file() and uf2.stat().st_size:
+        return uf2
+    converter = repo_dir / "bin" / "uf2conv" / "uf2conv.py"
+    if not is_nrf52840 or not converter.is_file():
+        return None
+    # Use the same application HEX conversion as MeshCore's release builds.
+    result = subprocess.run(
+        [sys.executable, str(converter), str(firmware), "-c", "-o", str(uf2), "-f", "0xADA52840"],
+        capture_output=True, timeout=30, check=False,
+    )
+    return uf2 if result.returncode == 0 and uf2.is_file() and uf2.stat().st_size else None
+
+
 def _firmware_version(repo_dir: Path, env_type: str, source: str) -> str:
     if source.startswith(RELEASE_PREFIXES):
         return source.partition(":")[2]
@@ -1155,11 +1249,14 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
             errors="replace"
         )
         set_proc(proc)
+        is_nrf52840 = False
         for line in proc.stdout:
             if is_cancelled():
                 proc.kill()
                 proc.wait()
                 return
+            if line.startswith("HARDWARE: NRF52840 "):
+                is_nrf52840 = True
             log(line.rstrip())
         proc.wait()
 
@@ -1171,6 +1268,14 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
 
         build_dir = repo_dir / ".pio" / "build" / env_id
         bin_path, zip_path = _firmware_artifacts(build_dir, arch)
+        uf2_path = None
+        if arch == ARCH_NRF52:
+            try:
+                uf2_path = _nrf52_uf2(repo_dir, bin_path, is_nrf52840)
+            except (OSError, subprocess.TimeoutExpired):
+                log("[builder] UF2 conversion could not complete. Other build artifacts are available.")
+            if uf2_path:
+                log("[builder] ✓ UF2 package available for a compatible USB bootloader.")
         if zip_path is not None:
             log(f"[builder] ✓ PlatformIO DFU package available: {zip_path.name}")
         elif arch == ARCH_NRF52:
@@ -1184,17 +1289,20 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         if not custom_flags and repo_commit:
             key = _build_cache_key(variant_folder, env_type, branch, repo_commit, env_id, arch=arch)
             try:
-                _save_cached_firmware(key, bin_path, zip_path, arch, env_id, version)
+                _save_cached_firmware(key, bin_path, zip_path, arch, env_id, version, uf2_path)
             except OSError as cache_exc:
                 log(f"[builder] Warning: could not cache build result: {cache_exc}")
 
         with builds_lock:
             builds[job_id]["status"] = "done"
+            builds[job_id]["finished_at"] = time.time()
             builds[job_id]["bin_path"] = str(bin_path)
             builds[job_id]["revision"] = repo_commit
             builds[job_id]["version"] = version
             if zip_path is not None:
                 builds[job_id]["zip_path"] = str(zip_path)
+            if uf2_path is not None:
+                builds[job_id]["uf2_path"] = str(uf2_path)
 
         log(f"[builder] ✓ Build complete! {bin_path.name}")
 
@@ -1202,6 +1310,7 @@ def run_build(job_id: str, env_id: str, variant_folder: str, env_type: str, cust
         if not is_cancelled():
             with builds_lock:
                 builds[job_id]["status"] = "error"
+                builds[job_id]["finished_at"] = time.time()
                 builds[job_id]["error"] = str(exc)
             log(f"[builder] ✗ Error: {exc}")
     finally:
@@ -1319,18 +1428,20 @@ def api_build():
     if not custom_flags:
         commit = _get_branch_head_commit(branch)
         cache_key = _build_cache_key(variant_folder, env_type, branch, commit, env_id, arch=env_arch)
-        cached = _cached_firmware(cache_key) if commit else None
+        job_id = str(uuid.uuid4())
+        cached = _cached_firmware(cache_key, BUILDS_DIR / job_id) if commit else None
         if cached:
-            job_id = str(uuid.uuid4())
             q: queue.Queue = queue.Queue()
             q.put(f"[cache] Returning cached firmware for {env_id}.")
             q.put(None)  # sentinel — tells the SSE stream this is done
             with builds_lock:
                 builds[job_id] = {
                     "status": "done",
+                    "finished_at": time.time(),
                     "log_queue": q,
                     "bin_path": cached["bin_path"],
                     "zip_path": cached.get("zip_path"),
+                    "uf2_path": cached.get("uf2_path"),
                     "source": branch,
                     "revision": commit,
                     "version": cached.get("version", ""),
@@ -1493,12 +1604,15 @@ def api_status(job_id: str):
             queue_position = pos
 
         has_zip = bool(job.get("zip_path"))
+        has_uf2 = bool(job.get("uf2_path"))
         return jsonify({
             "status":         job["status"],
             "error":          job["error"],
             "filename":       _job_filename(job),
             "has_zip":        has_zip,
             "zip_filename":   _job_filename(job, "zip_path") if has_zip else None,
+            "uf2_filename":   _job_filename(job, "uf2_path") if has_uf2 else None,
+            "arch":           job.get("arch", ARCH_ESP32),
             "queue_position": queue_position,
         })
 
@@ -1535,19 +1649,9 @@ def _env_display_label(env_id: str) -> str:
 
 @app.route("/api/download/<job_id>")
 def api_download(job_id: str):
-    with builds_lock:
-        if job_id not in builds:
-            return jsonify({"error": "Unknown job"}), 404
-        job = dict(builds[job_id])  # copy so we can delete safely
-
-    if job["status"] != "done" or not job["bin_path"]:
-        return jsonify({"error": "Build not ready"}), 400
-
-    bin_path = Path(job["bin_path"])
-    download_name = _job_filename(job)
-
-    # Read binary into memory so we can clean up the temp dir immediately
-    bin_data = bin_path.read_bytes()
+    bin_data, download_name = _read_build_artifact(job_id, "bin_path")
+    if isinstance(download_name, int):
+        return bin_data, download_name
 
     # ── Privacy: wipe all build artefacts and job record right away ──────────
     job_dir = BUILDS_DIR / job_id
@@ -1565,32 +1669,58 @@ def api_download(job_id: str):
 
 @app.route("/api/download_zip/<job_id>")
 def api_download_zip(job_id: str):
-    """Serve the nRF52 DFU zip file.
+    return _download_build_artifact(job_id, "zip_path", "application/zip")
 
-    The zip is read into memory and returned without wiping build artefacts —
-    the caller is expected to follow up with /api/firmware which performs the
-    final cleanup.
-    """
+
+@app.route("/api/download_uf2/<job_id>")
+def api_download_uf2(job_id: str):
+    return _download_build_artifact(job_id, "uf2_path", "application/octet-stream")
+
+
+def _read_build_artifact(job_id, field):
     with builds_lock:
-        if job_id not in builds:
+        job = builds.get(job_id)
+        if job is None:
             return jsonify({"error": "Unknown job"}), 404
-        job = dict(builds[job_id])
+        if job["status"] != "done" or not job.get(field):
+            return jsonify({"error": "Artifact not available"}), 400
+        try:
+            data = Path(job[field]).read_bytes()
+        except FileNotFoundError:
+            return jsonify({"error": "Artifact not found"}), 404
+        return data, _job_filename(job, field)
 
-    if job["status"] != "done" or not job.get("zip_path"):
-        return jsonify({"error": "Zip not available"}), 400
 
-    zip_path = Path(job["zip_path"])
-    if not zip_path.exists():
-        return jsonify({"error": "Zip file not found"}), 404
-
-    download_name = _job_filename(job, "zip_path")
-    zip_data = zip_path.read_bytes()
-
+def _download_build_artifact(job_id, field, mimetype):
+    data, filename = _read_build_artifact(job_id, field)
+    if isinstance(filename, int):
+        return data, filename
     return send_file(
-        io.BytesIO(zip_data),
+        io.BytesIO(data),
         as_attachment=True,
-        download_name=download_name,
-        mimetype="application/zip"
+        download_name=filename,
+        mimetype=mimetype,
+    )
+
+
+@app.route("/api/serial_dfu/<job_id>")
+def api_serial_dfu(job_id: str):
+    data, filename = _read_build_artifact(job_id, "zip_path")
+    if isinstance(filename, int):
+        return data, filename
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as package:
+            application = json.loads(package.read("manifest.json"))["manifest"]["application"]
+            init = package.read(application["dat_file"])
+            image = package.read(application["bin_file"])
+            if not 0 < len(init) <= 512 or not 0 < len(image) <= 1024**2:
+                raise ValueError("Invalid serial DFU package size")
+    except (ValueError, TypeError, KeyError, zipfile.BadZipFile):
+        return jsonify({"error": "Invalid serial DFU package"}), 422
+    return Response(
+        len(init).to_bytes(4, "little") + init + image,
+        mimetype="application/octet-stream",
+        headers={"Cache-Control": "no-store"},
     )
 
 
@@ -1635,16 +1765,9 @@ def api_manifest(job_id: str):
 @app.route("/api/firmware/<job_id>")
 def api_firmware(job_id: str):
     """Serves the raw merged .bin for esp-web-tools, then wipes all build artefacts."""
-    with builds_lock:
-        if job_id not in builds:
-            return jsonify({"error": "Unknown job"}), 404
-        job = dict(builds[job_id])
-
-    if job["status"] != "done" or not job["bin_path"]:
-        return jsonify({"error": "Build not ready"}), 400
-
-    bin_path = Path(job["bin_path"])
-    bin_data = bin_path.read_bytes()
+    bin_data, filename = _read_build_artifact(job_id, "bin_path")
+    if isinstance(filename, int):
+        return bin_data, filename
 
     # Privacy: wipe artefacts and job record immediately
     job_dir = BUILDS_DIR / job_id
@@ -1678,6 +1801,7 @@ class ThreadedTLSServer(ThreadedWSGIServer):
 if __name__ == "__main__":
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", 5000))
+    threading.Thread(target=_maintain_results, name="firmware-cache-cleanup", daemon=True).start()
 
     # HTTPS support: provide SSL_CERT + SSL_KEY paths for a real certificate,
     # or set SSL_ADHOC=false to disable HTTPS entirely.

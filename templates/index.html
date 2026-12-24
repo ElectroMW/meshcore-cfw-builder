@@ -283,14 +283,23 @@
     .download-btn.visible { display: flex; }
     .download-btn:hover { opacity: 0.85; }
 
-    .download-zip-btn {
+    .other-firmware {
+      margin-top: 0.85rem;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+    }
+    .other-firmware summary { cursor: pointer; }
+    .other-firmware ol { margin: 0.5rem 0 0.5rem 1.25rem; line-height: 1.5; }
+    .other-firmware p { line-height: 1.5; }
+
+    .alternate-download-btn {
       display: none;
       width: 100%;
       margin-top: 0.5rem;
-      background: var(--accent);
-      border: none;
+      background: transparent;
+      border: 1px solid var(--border);
       border-radius: 9px;
-      color: #fff;
+      color: inherit;
       font-size: 0.95rem;
       font-weight: 700;
       padding: 0.85rem;
@@ -300,8 +309,8 @@
       justify-content: center;
       gap: 0.5rem;
     }
-    .download-zip-btn.visible { display: flex; }
-    .download-zip-btn:hover { opacity: 0.85; }
+    .alternate-download-btn.visible { display: flex; }
+    .alternate-download-btn:hover { color: var(--accent); }
 
     .reset-btn {
       display: none;
@@ -536,7 +545,7 @@
       .log-box { height: 18rem; }
       .console-box { height: 14rem; }
       select, input[type="text"], input[type="number"] { font-size: 1rem; }
-      .download-btn, .download-zip-btn { overflow-wrap: anywhere; }
+      .download-btn, .alternate-download-btn { overflow-wrap: anywhere; }
     }
   </style>
 </head>
@@ -633,7 +642,7 @@
           <ol>
             <li>Connect the board with a USB data cable.</li>
             <li>Try <strong>Enter DFU Mode</strong> after building if your board supports a 1200-baud reset. Many nRF52 boards also enter the bootloader when you tap <strong>RESET</strong> twice quickly.</li>
-            <li>Use the board's documented update tool and file format to install the firmware.</li>
+            <li>Click <strong>Flash Device via USB</strong> and select the bootloader port. If USB flashing fails and a bootloader drive appears, use the UF2 fallback.</li>
           </ol>
           <p>Some boards use a dedicated DFU button or a different sequence. Check the board's bootloader instructions.</p>
         </div>
@@ -704,23 +713,8 @@
           <span>Configure your firmware and click Build</span>
         </div>
       </div>
-      <button class="download-btn" id="downloadBtn">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-          <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
-          <polyline points="7 10 12 15 17 10"/>
-          <line x1="12" y1="15" x2="12" y2="3"/>
-        </svg>
-        Download firmware-merged.bin
-      </button>
-
-      <button class="download-zip-btn" id="downloadZipBtn">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-          <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
-          <polyline points="7 10 12 15 17 10"/>
-          <line x1="12" y1="15" x2="12" y2="3"/>
-        </svg>
-        Download DFU .zip
-      </button>
+      <button type="button" class="download-btn" id="downloadBtn">Download firmware</button>
+      <p class="flash-note" id="downloadNote" hidden>Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.</p>
 
       <div class="flash-container" id="flashContainer">
         <button class="dfu-btn" id="dfuBtn" onclick="triggerDfuMode()" style="display:none">
@@ -742,6 +736,23 @@
         </div>
         <div class="flash-note" id="flashNote">Requires Chrome or Edge &nbsp;·&nbsp; Connect device via USB, then select it from the port picker</div>
       </div>
+
+      <details class="other-firmware" id="uf2Fallback" hidden>
+        <summary>Use a UF2 file instead</summary>
+        <ol>
+          <li>Connect the board with a USB data cable.</li>
+          <li>Tap <strong>RESET</strong> twice quickly and wait for the bootloader drive to appear. If your board uses a different sequence, follow its bootloader instructions.</li>
+          <li>Download the UF2 file and copy it to the bootloader drive.</li>
+        </ol>
+        <p>If the drive is already visible, you can copy the UF2 file straight to it.</p>
+        <button type="button" class="alternate-download-btn" id="downloadUf2Btn">Download UF2</button>
+      </details>
+
+      <details class="other-firmware" id="otherFirmware" hidden>
+        <summary>Other firmware files</summary>
+        <button type="button" class="alternate-download-btn" id="downloadZipBtn">Download DFU ZIP</button>
+        <button type="button" class="alternate-download-btn" id="downloadHexBtn">Download HEX</button>
+      </details>
 
       <!-- Serial console: shown after flash button is clicked -->
       <div class="console-panel" id="consolePanel">
@@ -1274,11 +1285,17 @@
   }
 
   function clearPreviousBuild() {
-    for (const id of ['downloadBtn', 'downloadZipBtn']) {
+    for (const id of ['downloadBtn', 'downloadUf2Btn', 'downloadZipBtn', 'downloadHexBtn']) {
       const download = document.getElementById(id);
       download.classList.remove('visible');
       download.onclick = null;
     }
+    for (const id of ['uf2Fallback', 'otherFirmware']) {
+      const details = document.getElementById(id);
+      details.hidden = true;
+      details.open = false;
+    }
+    document.getElementById('downloadNote').hidden = true;
     document.getElementById('flashContainer').classList.remove('visible');
     document.getElementById('consolePanel').classList.remove('visible');
     const flashBtn = document.getElementById('flashBtn');
@@ -1296,6 +1313,7 @@
     clearLog();
     currentJobId = null;
     window._flashBuffer = null;
+    window._dfuBuffer = null;
   }
 
   function logClass(line) {
@@ -1398,92 +1416,97 @@
   }
 
   async function checkFinalStatus(jobId, data) {
-    setBuilding(false);
     try {
       if (data.status === 'done') {
         setStatus('done');
         appendLog('Build complete! Ready to download or flash.', 'log-success');
 
+        const arch = data.arch || currentArch;
+        const nrf = arch === 'nrf52';
         const filename = data.filename || 'meshcore_firmware.bin';
-
-        const dlBtn = document.getElementById('downloadBtn');
-        dlBtn.innerHTML = `
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-            <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
-            <polyline points="7 10 12 15 17 10"/>
-            <line x1="12" y1="15" x2="12" y2="3"/>
-          </svg>
-          Download ${filename}`;
-        dlBtn.classList.add('visible');
-
-        // For nRF52 builds, pre-fetch the DFU zip before the firmware fetch wipes the job
-        let _zipBuffer = null;
-        const dlZipBtn = document.getElementById('downloadZipBtn');
-        if (currentArch === 'nrf52' && data.has_zip) {
+        async function fetchArtifact(endpoint, label) {
           try {
-            const zipResp = await fetch(`/api/download_zip/${jobId}`);
-            if (zipResp.ok) {
-              _zipBuffer = await zipResp.arrayBuffer();
-            }
+            const response = await fetch(`/api/${endpoint}/${jobId}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return await response.arrayBuffer();
           } catch (e) {
-            appendLog('Warning: could not pre-fetch DFU zip: ' + e.message, 'log-warn');
+            appendLog(`Could not load ${label}: ${e.message}`, 'log-warn');
+            return null;
           }
         }
-
-        // Fetch firmware binary into memory now — keeps server clean after this point
-        let _fwBuffer = null;
-        try {
-          const fwResp = await fetch(`/api/firmware/${jobId}`);
-          _fwBuffer = await fwResp.arrayBuffer();
-        } catch (e) {
-          appendLog('Warning: could not pre-fetch firmware: ' + e.message, 'log-warn');
-        }
-
-        // Download button — uses in-memory buffer, no server round-trip needed
-        dlBtn.onclick = () => {
-          if (_fwBuffer) {
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([_fwBuffer], {type: 'application/octet-stream'}));
-            a.download = filename;
-            a.click();
-          }
-        };
-
-        // ZIP download button — visible for nRF52 builds only
-        if (_zipBuffer) {
-          const zipFilename = data.zip_filename || `meshcore_${currentEnv}.zip`;
-          dlZipBtn.innerHTML = `
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
-              <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4"/>
-              <polyline points="7 10 12 15 17 10"/>
-              <line x1="12" y1="15" x2="12" y2="3"/>
-            </svg>
-            Download ${zipFilename}`;
-          dlZipBtn.classList.add('visible');
-          dlZipBtn.onclick = () => {
-            const a = document.createElement('a');
-            a.href = URL.createObjectURL(new Blob([_zipBuffer], {type: 'application/zip'}));
-            a.download = zipFilename;
-            a.click();
+        const [zipBuffer, uf2Buffer, dfuBuffer] = await Promise.all([
+          nrf && data.has_zip ? fetchArtifact('download_zip', 'DFU ZIP') : null,
+          nrf && data.uf2_filename ? fetchArtifact('download_uf2', 'UF2') : null,
+          nrf && data.has_zip ? fetchArtifact('serial_dfu', 'USB DFU firmware') : null,
+        ]);
+        // The primary request consumes the build job after the other downloads finish.
+        const fwBuffer = await fetchArtifact('firmware', 'firmware');
+        function setDownload(id, buffer, name, label, type = 'application/octet-stream') {
+          const button = document.getElementById(id);
+          button.classList.toggle('visible', !!buffer);
+          if (!buffer) return;
+          button.textContent = label;
+          button.onclick = () => {
+            const link = document.createElement('a');
+            const url = URL.createObjectURL(new Blob([buffer], {type}));
+            link.href = url;
+            link.download = name;
+            link.click();
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
           };
+        }
+        const preferUsb = nrf && !!dfuBuffer && !!navigator.serial;
+        const uf2 = uf2Buffer || (/\.uf2$/i.test(filename) && fwBuffer);
+        const uf2Name = uf2Buffer ? data.uf2_filename : filename;
+        const primaryZip = !preferUsb && !uf2 && zipBuffer;
+        const otherZip = !primaryZip && zipBuffer;
+        const otherHex = nrf && (preferUsb || uf2Buffer || primaryZip) && fwBuffer;
+        if (preferUsb) {
+          setDownload('downloadBtn', null);
+        } else if (uf2) {
+          setDownload('downloadBtn', uf2, uf2Name, 'Download UF2');
+        } else if (primaryZip) {
+          setDownload('downloadBtn', primaryZip, data.zip_filename, 'Download DFU ZIP', 'application/zip');
         } else {
-          dlZipBtn.classList.remove('visible');
+          setDownload('downloadBtn', fwBuffer, filename, nrf ? 'Download HEX' : `Download ${filename}`);
+        }
+        setDownload('downloadZipBtn', otherZip, data.zip_filename, 'Download DFU ZIP', 'application/zip');
+        setDownload('downloadHexBtn', otherHex, filename, 'Download HEX');
+        setDownload('downloadUf2Btn', preferUsb && uf2, uf2Name, 'Download UF2');
+        const uf2Fallback = document.getElementById('uf2Fallback');
+        uf2Fallback.open = false;
+        uf2Fallback.hidden = !(preferUsb && uf2);
+        const otherFirmware = document.getElementById('otherFirmware');
+        otherFirmware.open = false;
+        otherFirmware.hidden = !(otherZip || otherHex);
+        const downloadNote = document.getElementById('downloadNote');
+        downloadNote.hidden = preferUsb || !uf2;
+        downloadNote.textContent = nrf
+          ? 'Connect with a USB data cable. Tap RESET twice quickly, or follow your board’s bootloader instructions, then copy the UF2 file to the drive that appears.'
+          : 'Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.';
+        window._flashBuffer = fwBuffer;
+        window._dfuBuffer = dfuBuffer;
+        if (!fwBuffer && !zipBuffer && !uf2Buffer && !dfuBuffer) {
+          setStatus('error');
+          return;
         }
 
-        // Flash button — passes buffer to inline flasher
-        window._flashBuffer = _fwBuffer;
         document.getElementById('flashContainer').classList.add('visible');
-
         const dfuBtn = document.getElementById('dfuBtn');
         const flashBtn = document.getElementById('flashBtn');
         const flashNote = document.getElementById('flashNote');
-        dfuBtn.style.display = currentArch === 'nrf52' ? '' : 'none';
+        dfuBtn.style.display = nrf && navigator.serial ? '' : 'none';
         dfuBtn.disabled = false;
-        flashBtn.style.display = currentArch === 'esp32' ? '' : 'none';
-        if (currentArch === 'esp32') {
+        flashBtn.style.display = (arch === 'esp32' && fwBuffer) || preferUsb ? '' : 'none';
+        flashBtn.onclick = () => nrf ? window.startNrf52Flash() : window.startFlash();
+        if (arch === 'esp32') {
           flashNote.textContent = 'In Chrome or Edge, put the board in download mode before choosing its USB port.';
-        } else if (currentArch === 'nrf52') {
-          flashNote.textContent = 'Enter DFU mode, then use your board’s documented update tool to install the firmware.';
+        } else if (preferUsb) {
+          flashNote.textContent = 'Recommended: click Enter DFU Mode and select the device. Then click Flash Device via USB and select the bootloader port.';
+        } else if (uf2) {
+          flashNote.textContent = '';
+        } else if (nrf) {
+          flashNote.textContent = 'Use your board’s documented update tool and firmware format.';
         } else {
           flashNote.textContent = 'Download the firmware and follow your board’s update instructions.';
         }
@@ -1493,6 +1516,8 @@
       }
     } catch {
       setStatus('error');
+    } finally {
+      setBuilding(false);
     }
   }
 
@@ -1600,6 +1625,11 @@
   // ── Inline ESP32 flasher using esptool-js ──────────────────────────────────
   // Use dynamic imports so Buffer polyfill is guaranteed to be set first.
 
+  function showUf2Fallback() {
+    const details = document.getElementById('uf2Fallback');
+    if (!details.hidden) details.open = true;
+  }
+
   // ── nRF52 DFU mode trigger (1200-baud touch) ────────────────────────────────
   window.triggerDfuMode = async function() {
     if (!navigator.serial) {
@@ -1622,18 +1652,10 @@
     fill.style.background = 'var(--warn)';
     statusText.textContent = 'Waiting for port selection…';
 
-    // Common nRF52 USB vendor IDs
-    const NRF52_FILTERS = [
-      { usbVendorId: 0x239A }, // Adafruit
-      { usbVendorId: 0x1915 }, // Nordic Semiconductor
-      { usbVendorId: 0x2886 }, // Seeed Studio (XIAO nRF52840)
-      { usbVendorId: 0x2FE3 }, // SparkFun
-    ];
-
     let port;
     let portOpened = false;
     try {
-      port = await navigator.serial.requestPort({ filters: NRF52_FILTERS });
+      port = await navigator.serial.requestPort();
       statusText.textContent = 'Triggering DFU mode (1200-baud touch)…';
       consoleLog('[dfu] Opening port at 1200 baud…\n', 'sys');
       await port.open({ baudRate: 1200 });
@@ -1645,12 +1667,15 @@
       portOpened = false;
 
       fill.style.width = '100%';
-      statusText.textContent = '✓ DFU mode triggered — device is rebooting into bootloader';
-      dfuBtnText.textContent = '✓ DFU Mode Active';
-      consoleLog('[dfu] ✓ DFU mode triggered. Device is rebooting into bootloader.\n', 'sys');
+      statusText.textContent = window._dfuBuffer
+        ? 'Bootloader reset requested. Click Flash Device via USB and select the new port.'
+        : 'Bootloader reset requested. Follow the board’s firmware update instructions.';
+      dfuBtnText.textContent = 'Enter DFU Mode Again';
+      consoleLog('[dfu] 1200-baud reset requested.\n', 'sys');
       dfuBtn.disabled  = false;
       flashBtn.disabled = false;
     } catch (e) {
+      showUf2Fallback();
       if (e.name === 'NotFoundError') {
         progress.classList.remove('visible');
       } else {
@@ -1661,6 +1686,45 @@
       dfuBtn.disabled  = false;
       flashBtn.disabled = false;
       if (port && portOpened) { try { await port.close(); } catch (ce) { consoleLog('[dfu] Warning: ' + ce.message + '\n', 'sys'); } }
+    }
+  };
+
+  window.startNrf52Flash = async function() {
+    const payload = window._dfuBuffer;
+    if (!payload) return;
+    const button = document.getElementById('flashBtn');
+    const dfuButton = document.getElementById('dfuBtn');
+    const progress = document.getElementById('flashProgress');
+    const fill = document.getElementById('flashProgressFill');
+    const status = document.getElementById('flashStatusText');
+    document.getElementById('consolePanel').classList.add('visible');
+    button.disabled = dfuButton.disabled = true;
+    progress.classList.add('visible');
+    fill.style.width = '0%';
+    fill.style.background = 'var(--success)';
+    status.textContent = 'Select the bootloader USB port…';
+    try {
+      if (!navigator.serial) throw new Error('USB flashing requires Chrome or Edge over HTTPS.');
+      const port = await navigator.serial.requestPort();
+      const { flashNrf52 } = await import('/static/nrf52-dfu.mjs');
+      status.textContent = 'Connecting to bootloader…';
+      await flashNrf52(port, payload, percent => {
+        fill.style.width = percent + '%';
+        status.textContent = `Flashing… ${percent}%`;
+      });
+      status.textContent = '✓ Flash complete. Wait for the device to reboot.';
+      consoleLog('[dfu] Firmware transfer complete.\n', 'sys');
+    } catch (e) {
+      showUf2Fallback();
+      if (e.name === 'NotFoundError') {
+        progress.classList.remove('visible');
+      } else {
+        fill.style.background = 'var(--error)';
+        status.textContent = e.message;
+        consoleLog('[dfu] ' + e.message + '\n', 'err');
+      }
+    } finally {
+      button.disabled = dfuButton.disabled = false;
     }
   };
 
