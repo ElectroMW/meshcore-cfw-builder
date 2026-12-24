@@ -12,6 +12,7 @@ import queue
 import threading
 import time
 import zipfile
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 import pytest
 from playwright.sync_api import Page, expect
@@ -390,6 +391,67 @@ def test_official_release_uses_its_own_variant_selection(page, server_url):
     )
 
 
+def test_refresh_restores_firmware_selection_without_putting_flag_values_in_url(page, server_url):
+    tag = "bbn-brew-v0.5.0"
+    source = f"repo-release:{tag}"
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main"]}))
+    page.route("**/api/releases", lambda route: route.fulfill(json={"releases": []}))
+    page.route("**/api/repo-releases", lambda route: route.fulfill(json={"releases": [tag]}))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={
+        "status": "ready", "variants": FAKE_VARIANTS,
+    }))
+
+    page.goto(server_url + "/?ref=docs#setup")
+    history_length = page.evaluate("history.length")
+    page.select_option("#branchSelect", source)
+    page.select_option("#variantSelect", "heltec_v3")
+    page.select_option("#envSelect", "heltec_v3_room_server")
+    page.check("#customFlagsChk")
+    page.fill("#flag_ADVERT_NAME", "My Room")
+    page.fill("#flag_ADMIN_PASSWORD", "private-test-value")
+    url = urlsplit(page.url)
+    assert parse_qs(url.query) == {
+        "ref": ["docs"], "branch": [source], "variant": ["heltec_v3"],
+        "env": ["heltec_v3_room_server"], "flags": ["1"],
+    }
+    assert url.fragment == "setup"
+    assert page.evaluate("history.length") == history_length
+
+    page.reload()
+    expect(page.locator("#branchSelect")).to_have_value(source)
+    expect(page.locator("#variantSelect")).to_have_value("heltec_v3")
+    expect(page.locator("#envSelect")).to_have_value("heltec_v3_room_server")
+    expect(page.locator("#customFlagsChk")).to_be_checked()
+    expect(page.locator("#flag_ADVERT_NAME")).to_have_value("My Room")
+    expect(page.locator("#flag_ADMIN_PASSWORD")).to_have_value("private-test-value")
+
+    page.select_option("#branchSelect", "main")
+    assert parse_qs(urlsplit(page.url).query) == {"ref": ["docs"], "branch": ["main"], "flags": ["1"]}
+    page.reload()
+    expect(page.locator("#branchSelect")).to_have_value("main")
+    expect(page.locator("#variantSelect option[value='heltec_v3']")).to_have_count(1)
+    expect(page.locator("#variantSelect")).to_have_value("")
+    page.select_option("#variantSelect", "heltec_v3")
+    expect(page.locator("#envSelect")).to_have_value("heltec_v3_repeater")
+    page.uncheck("#customFlagsChk")
+    assert "flags" not in parse_qs(urlsplit(page.url).query)
+
+
+def test_editing_a_shared_flag_preserves_the_edit_on_refresh(page, server_url):
+    params = {
+        "branch": "main", "variant": "heltec_v3", "env": "heltec_v3_room_server",
+        "flags": "1", "ADVERT_NAME": "Shared Name", "ADVERT_LAT": "52.0",
+    }
+    page.goto(f"{server_url}/?{urlencode(params)}")
+    expect(page.locator("#flag_ADVERT_NAME")).to_have_value("Shared Name")
+    page.fill("#flag_ADVERT_NAME", "Edited Name")
+    del params["ADVERT_NAME"]
+    expect(page).to_have_url(f"{server_url}/?{urlencode(params)}")
+    page.reload()
+    expect(page.locator("#flag_ADVERT_NAME")).to_have_value("Edited Name")
+    expect(page.locator("#flag_ADVERT_LAT")).to_have_value("52.0")
+
+
 def test_queue_advances_without_log_stream(page, server_url):
     job = "queue-ui-test"
     status = {"status": "queued", "queue_position": 2}
@@ -567,6 +629,7 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
         window.testDfuClosed = false;
         let inputController;
         const port = {
+            getInfo() { return {usbVendorId: 0x239a, usbProductId: 0x0029}; },
             async open(options) {
                 this.baudRate = options.baudRate;
                 if (options.baudRate === 1200) window.testResetBaud = options.baudRate;
@@ -618,11 +681,45 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
     assert page.evaluate("window.testResetBaud") == 1200
     page.locator("#flashBtn").click()
     expect(page.locator("#flashStatusText")).to_contain_text("Flash complete")
+    expect(page.locator("#consoleBox")).to_contain_text("Selected USB device 239a:0029")
     assert page.evaluate("window.testDfuPackets") == [3, 1, 4, 5]
     assert page.evaluate("window.testDfuSignals") == [[1200, True], [1200, False], [115200, True]]
     assert page.evaluate("window.testDfuStart.slice(4, 16)") == [4, 0, 0, 0] + [0] * 8
     assert page.evaluate("window.testDfuBaud") == 115200
     assert page.evaluate("window.testDfuClosed")
+
+
+@pytest.mark.parametrize("reply, expected", [
+    ([], "The selected port returned no bytes."),
+    ([0xc0, 0x10, 0, 0, 0, 0xc0], "returned 6 bytes without a valid DFU acknowledgement."),
+])
+def test_nrf52_dfu_timeout_identifies_handshake_and_port_response(page, server_url, reply, expected):
+    page.goto(server_url)
+    result = page.evaluate("""async reply => {
+        const { flashNrf52 } = await import('/static/nrf52-dfu.mjs');
+        let inputController;
+        let writes = 0;
+        let closed = false;
+        const port = {
+            async open() {},
+            async setSignals() {},
+            async close() { closed = true; },
+            readable: new ReadableStream({start(controller) { inputController = controller; }}),
+            writable: new WritableStream({write() {
+                writes++;
+                if (reply.length) inputController.enqueue(Uint8Array.from(reply));
+            }}),
+        };
+        try {
+            await flashNrf52(port, Uint8Array.of(1, 0, 0, 0, 0x42, 0x24).buffer, () => {});
+        } catch (error) {
+            return {message: error.message, writes, closed};
+        }
+    }""", reply)
+    assert "initial handshake" in result["message"]
+    assert expected in result["message"]
+    assert result["writes"] == 1
+    assert result["closed"]
 
 
 @pytest.mark.parametrize("has_zip", [True, False])

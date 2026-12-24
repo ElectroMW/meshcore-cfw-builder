@@ -792,7 +792,8 @@
 
   // ── URL GET parameter helpers ─────────────────────────────────────────────
   const _urlParams = new URLSearchParams(window.location.search);
-  let _urlParamsApplied = false; // ensure URL params are applied only once
+  useCustomFlags = ['1', 'true'].includes(_urlParams.get('flags'));
+  document.getElementById('customFlagsChk').checked = useCustomFlags;
 
   function _getParam(name) {
     return _urlParams.get(name);
@@ -809,15 +810,35 @@
     return result;
   }
 
+  function setSelectionParams(params) {
+    for (const [key, value] of [
+      ['branch', currentBranch],
+      ['variant', document.getElementById('variantSelect').value],
+      ['env', currentEnv],
+      ['flags', useCustomFlags ? '1' : ''],
+    ]) {
+      if (value) params.set(key, value);
+      else params.delete(key);
+    }
+  }
+
+  function updateSelectionUrl({ clearFlagParams = false, editedFlag = null } = {}) {
+    const url = new URL(window.location.href);
+    setSelectionParams(url.searchParams);
+    // Keep field edits in local storage. Only an explicit Copy Link shares them.
+    for (const flag of FLAGS) {
+      if (flag.no_share || clearFlagParams || flag.key === editedFlag) {
+        url.searchParams.delete(flag.key);
+      }
+    }
+    if (url.href !== window.location.href) history.replaceState(history.state, '', url);
+  }
+
   // ── Share / copy-link button ──────────────────────────────────────────────
   function copyShareLink() {
     const params = new URLSearchParams();
-    if (currentBranch) params.set('branch', currentBranch);
-    const variantSel = document.getElementById('variantSelect');
-    if (variantSel.value) params.set('variant', variantSel.value);
-    if (currentEnv) params.set('env', currentEnv);
+    setSelectionParams(params);
     if (useCustomFlags) {
-      params.set('flags', '1');
       FLAGS.filter(flagApplies).forEach(f => {
         if (f.no_share) return; // never include password/sensitive flags in shared URLs
         const el = document.getElementById(`flag_${f.key}`);
@@ -841,6 +862,7 @@
   let branchCommits = {};
   let releaseRepoUrl = '';
   let configuredReleaseRepoUrl = '';
+  let variantLoadId = 0;
 
   function releasePrefix(selection) {
     return ['repo-release:', 'release:'].find(prefix => selection.startsWith(prefix));
@@ -945,13 +967,14 @@
     sel.value = preferred;
     currentBranch = preferred;
     updateRepoLink(preferred);
-    await loadVariantsForBranch(preferred);
+    await loadVariantsForBranch(preferred, true);
   }
 
   async function onBranchChange(branch) {
     currentBranch = branch;
     updateRepoLink(branch);
     // Reset variant/env/flag state
+    allVariants = [];
     const variantSel = document.getElementById('variantSelect');
     variantSel.innerHTML = '<option value="">Loading variants…</option>';
     onVariantChange('');
@@ -959,19 +982,20 @@
   }
 
   // ── Variant / env loading ────────────────────────────────────────────────────
-  async function loadVariantsForBranch(branch) {
+  async function loadVariantsForBranch(branch, restoreSelection = false) {
     const sel = document.getElementById('variantSelect');
+    const loadId = ++variantLoadId;
     try {
       // Poll until variants are ready (backend discovers them at startup)
       let data;
       for (let attempt = 0; attempt < 30; attempt++) {
         const res = await fetch(`/api/variants?branch=${encodeURIComponent(branch)}`);
         data = await res.json();
-        if (branch !== currentBranch) return;
+        if (loadId !== variantLoadId) return;
         if (data.status === 'ready') break;
         if (data.status === 'error') throw new Error(data.error || 'Failed to discover variants for the selected branch');
         await new Promise(r => setTimeout(r, 2000));
-        if (branch !== currentBranch) return;
+        if (loadId !== variantLoadId) return;
         if (attempt === 0) sel.options[0].textContent = 'Discovering variants…';
       }
       allVariants = data.variants || [];
@@ -987,17 +1011,17 @@
         return;
       }
       // Pre-select variant from URL param if present
-      const paramVariant = _getParam('variant');
+      const paramVariant = restoreSelection ? _getParam('variant') : null;
       if (paramVariant && allVariants.find(v => v.id === paramVariant)) {
         sel.value = paramVariant;
-        onVariantChange(paramVariant);
+        onVariantChange(paramVariant, true);
       }
     } catch (e) {
-      if (branch === currentBranch) sel.innerHTML = '<option value="">Failed to load variants</option>';
+      if (loadId === variantLoadId) sel.innerHTML = '<option value="">Failed to load variants</option>';
     }
   }
 
-  function onVariantChange(variantId) {
+  function onVariantChange(variantId, restoreSelection = false) {
     const envField  = document.getElementById('envField');
     const envSelect = document.getElementById('envSelect');
     const fwTitle   = document.getElementById('roleTitle');
@@ -1019,10 +1043,11 @@
     flagsToggleRow.style.display = 'none';
     buildBtn.disabled = true;
 
-    if (!variantId) return;
-
     const variant = allVariants.find(v => v.id === variantId);
-    if (!variant || !variant.envs.length) return;
+    if (!variant || !variant.envs.length) {
+      if (!restoreSelection) updateSelectionUrl({ clearFlagParams: true });
+      return;
+    }
 
     // Populate role dropdown
     variant.envs.forEach(e => {
@@ -1037,15 +1062,15 @@
     envField.style.display = 'block';
 
     // Auto-select env from URL param if present, otherwise first env
-    const paramEnv = _getParam('env');
+    const paramEnv = restoreSelection ? _getParam('env') : null;
     if (paramEnv && variant.envs.find(e => e.id === paramEnv)) {
       envSelect.value = paramEnv;
     }
-    onEnvChange(envSelect.value);
+    onEnvChange(envSelect.value, restoreSelection);
   }
 
   // ── Env selection ─────────────────────────────────────────────────────────────
-  function onEnvChange(envId) {
+  function onEnvChange(envId, restoreSelection = false) {
     if (!envId) return;
     const variantSel = document.getElementById('variantSelect');
     const variant = allVariants.find(v => v.id === variantSel.value);
@@ -1062,10 +1087,11 @@
       hasInstructions ||= !steps.hidden;
     }
     bootInstructions.hidden = !hasInstructions;
-    renderFlags();
+    renderFlags(restoreSelection);
     document.getElementById('flagsTitle').style.display = 'block';
     document.getElementById('flagsToggleRow').style.display = 'flex';
     updateBuildReady();
+    if (!restoreSelection) updateSelectionUrl({ clearFlagParams: true });
   }
 
   // ── Flag rendering ────────────────────────────────────────────────────────────
@@ -1074,7 +1100,7 @@
     return (!flag.sx1276_only || currentSx1276) && (et === 'all' || (Array.isArray(et) && et.includes(currentEnvType)));
   }
 
-  function renderFlags() {
+  function renderFlags(restoreSelection) {
     const container  = document.getElementById('flagsContainer');
     const flagsTitle = document.getElementById('flagsTitle');
     const groups = {};
@@ -1084,7 +1110,7 @@
     });
 
     // Collect any flag values supplied via URL params (applied only on first render)
-    const urlFlagParams = _urlParamsApplied ? {} : _getFlagParams();
+    const urlFlagParams = restoreSelection ? _getFlagParams() : {};
 
     container.innerHTML = '';
     const hasFlags = Object.keys(groups).length > 0;
@@ -1138,19 +1164,6 @@
       container.appendChild(groupEl);
     }
 
-    // Enable custom flags if URL param 'flags' is set to 1/true (applied only once)
-    const flagsParam = _getParam('flags');
-    if (!_urlParamsApplied && (flagsParam === '1' || flagsParam === 'true')) {
-      _urlParamsApplied = true;
-      const chk = document.getElementById('customFlagsChk');
-      if (chk && !useCustomFlags) {
-        chk.checked = true;
-        toggleCustomFlags(true);
-        return; // toggleCustomFlags calls applyFlagsEnabledState
-      }
-    } else if (!_urlParamsApplied) {
-      _urlParamsApplied = true;
-    }
     applyFlagsEnabledState();
   }
 
@@ -1159,6 +1172,7 @@
     useCustomFlags = checked;
     applyFlagsEnabledState();
     updateBuildReady();
+    updateSelectionUrl();
   }
 
   function applyFlagsEnabledState() {
@@ -1176,6 +1190,9 @@
 
   function saveFlag(key, value) {
     localStorage.setItem(`flag_${key}`, value);
+    if (new URLSearchParams(window.location.search).has(key)) {
+      updateSelectionUrl({ editedFlag: key });
+    }
   }
 
   function filterDigits6(el, key) {
@@ -1342,10 +1359,8 @@
         return el && el.value !== f.default;
       });
       if (!anyModified) {
-        useCustomFlags = false;
-        const chk = document.getElementById('customFlagsChk');
-        if (chk) chk.checked = false;
-        applyFlagsEnabledState();
+        document.getElementById('customFlagsChk').checked = false;
+        toggleCustomFlags(false);
       }
     }
 
@@ -1708,6 +1723,11 @@
     try {
       if (!navigator.serial) throw new Error('USB flashing requires Chrome or Edge over HTTPS.');
       const port = await navigator.serial.requestPort();
+      const { usbVendorId, usbProductId } = port.getInfo();
+      if (usbVendorId !== undefined && usbProductId !== undefined) {
+        const usbId = [usbVendorId, usbProductId].map(id => id.toString(16).padStart(4, '0')).join(':');
+        consoleLog(`[dfu] Selected USB device ${usbId}.\n`, 'sys');
+      }
       const { flashNrf52 } = await import('/static/nrf52-dfu.mjs');
       status.textContent = 'Connecting to bootloader…';
       await flashNrf52(port, payload, percent => {
