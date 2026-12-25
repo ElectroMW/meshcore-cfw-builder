@@ -818,7 +818,7 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     uf2 = f"{board}--nrf52.uf2"
     page.add_init_script("Object.defineProperty(navigator, 'serial', {value: undefined})")
     page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
-        {"id": "bbn", "label": "BBN Brew", "releases": [tag, empty_tag]},
+        {"id": "bbn", "label": "BBN Brew", "releases": [empty_tag, tag], "image_releases": [tag]},
         {"id": "noc01", "label": "Just NOC", "releases": []},
         {"id": "noc02", "label": "NOC + Dale’s spam model", "releases": []},
     ]}))

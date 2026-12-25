@@ -922,6 +922,28 @@ def test_repo_release_catalog_and_tag_source(client, monkeypatch):
     )
 
 
+def test_prebuilt_release_catalog_identifies_downloadable_releases(client, monkeypatch):
+    monkeypatch.setattr(app_module, "RELEASES_CACHE", {})
+    available = "bbn-brew-v0.3.2"
+    empty = "bbn-brew-v0.3.3"
+    releases = [
+        {"tag_name": tag, "draft": False, "prerelease": False,
+         "assets": [{"name": asset, "state": "uploaded", "size": 100}]}
+        for tag, asset in [(empty, "SHA256SUMS.txt"), (available, "RAK_4631_repeater--nrf52.uf2")]
+    ]
+    requests = []
+
+    def fetch(request, **kwargs):
+        requests.append(request.full_url)
+        return io.BytesIO(json.dumps(releases).encode())
+
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", fetch)
+    family = client.get("/api/prebuilt").get_json()["families"][0]
+    assert family["releases"] == [empty, available]
+    assert family["image_releases"] == [available]
+    assert len(requests) == 1
+
+
 def test_annotated_release_uses_upstream_commit(monkeypatch):
     import subprocess
 

@@ -973,8 +973,10 @@
     const data = await loadSourceCatalog('/api/prebuilt');
     prebuiltFamilies = data.families || [];
     configuredReleaseRepoUrl = configuredReleaseRepoUrl || data.repo_url || '';
+    const available = prebuiltFamilies.find(family => family.image_releases?.length);
     const selected = fillPrebuiltSelect('prebuiltFamily', 'Select firmware type',
-      prebuiltFamilies.map(family => [family.id, family.label]), _getParam('type') || prebuiltFamilies[0]?.id);
+      prebuiltFamilies.map(family => [family.id, family.label]),
+      _getParam('type') || available?.id || prebuiltFamilies[0]?.id);
     if (!selected) {
       document.getElementById('prebuiltNote').textContent = 'Could not load prebuilt releases. Custom builds are available.';
       prebuiltCatalogStarted = false;
@@ -984,9 +986,11 @@
   }
 
   function selectPrebuiltFamily(id, restore = false) {
-    const tags = prebuiltFamilies.find(family => family.id === id)?.releases || [];
+    const family = prebuiltFamilies.find(family => family.id === id);
+    const tags = family?.releases || [];
     const requested = restore ? _getParam('tag') : null;
-    const tag = fillPrebuiltSelect('prebuiltRelease', 'Select release', tags.map(tag => [tag, tag]), requested || tags[0]);
+    const tag = fillPrebuiltSelect('prebuiltRelease', 'Select release', tags.map(tag => [tag, tag]),
+      requested || family?.image_releases?.[0] || tags[0]);
     selectPrebuiltRelease(tag, restore ? _getParam('board') : '', restore && !!requested && !tag);
   }
 

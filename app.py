@@ -247,13 +247,15 @@ RELEASES_LOCK = threading.Lock()
 RELEASES_CACHE: dict[tuple[str, str, bool], tuple[float, dict[str, str]]] = {}
 
 
-def _get_releases(repo_url: str, *, include_prereleases: bool = False) -> dict[str, str]:
+def _get_releases(repo_url: str, *, include_prereleases: bool = False,
+                  require_images: bool = False) -> dict[str, str]:
     """List published releases from a configured GitHub repository."""
     repo = _parse_github_repo(repo_url)
     if repo is None:
         return {}
     owner, name = repo
-    key = (owner.lower(), name.lower(), include_prereleases)
+    all_key = (owner.lower(), name.lower(), include_prereleases, False)
+    key = (owner.lower(), name.lower(), include_prereleases, require_images)
     with RELEASES_LOCK:
         refresh_at, cached = RELEASES_CACHE.get(key, (0, {}))
         if time.monotonic() < refresh_at:
@@ -261,21 +263,34 @@ def _get_releases(repo_url: str, *, include_prereleases: bool = False) -> dict[s
 
     try:
         releases = {}
+        with_images = {}
         page = 1
         while True:
             url = f"https://api.github.com/repos/{owner}/{name}/releases?per_page=100&page={page}"
             req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
             with urllib.request.urlopen(req, timeout=8) as response:
                 entries = json.load(response)
-            releases.update({
-                item["tag_name"]: (item.get("published_at") or "")[:10]
-                for item in entries
-                if not item["draft"] and (include_prereleases or not item["prerelease"])
-            })
+            for item in entries:
+                if item["draft"] or (item["prerelease"] and not include_prereleases):
+                    continue
+                tag = item["tag_name"]
+                date = (item.get("published_at") or "")[:10]
+                releases[tag] = date
+                if require_images and _prebuilt_family(tag):
+                    try:
+                        if _collect_prebuilt_targets(item.get("assets", [])):
+                            with_images[tag] = date
+                    except (ValueError, KeyError, TypeError):
+                        app.logger.warning("Could not index release images for %s", tag)
             if len(entries) < 100:
                 break
             page += 1
         refresh_delay = 900
+        if require_images:
+            with RELEASES_LOCK:
+                RELEASES_CACHE[all_key] = (time.monotonic() + refresh_delay, releases)
+            releases = with_images
+            refresh_delay = 60
     except (OSError, ValueError, KeyError, TypeError) as exc:
         app.logger.warning("Firmware release lookup failed for %s/%s: %s", owner, name, exc)
         releases = cached
@@ -318,31 +333,8 @@ def _is_prebuilt_target(env):
             CUSTOM_REPEATER_ROLE.search(env) is None and not env.lower().endswith("_ota"))
 
 
-def _prebuilt_targets(tag):
-    repo = _parse_github_repo(MESHCORE_REPO_URL)
-    if (not repo or not _prebuilt_family(tag) or
-            tag not in _get_releases(MESHCORE_REPO_URL, include_prereleases=True)):
-        return None
-    owner, name = repo
-    cache_key = (owner, name, tag)
-    with RELEASES_LOCK:
-        expires, cached = PREBUILT_CACHE.get(cache_key, (0, []))
-        if time.monotonic() < expires:
-            return cached
-
-    url = f"https://api.github.com/repos/{owner}/{name}/releases/tags/{quote(tag, safe='')}"
-    req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=8) as response:
-            release = json.load(response)
-    except HTTPError as exc:
-        if exc.code != 404:
-            raise
-        return None
-    if release["draft"] or release["tag_name"] != tag:
-        return None
-
-    filenames = [asset["name"] for asset in release["assets"]
+def _collect_prebuilt_targets(assets):
+    filenames = [asset["name"] for asset in assets
                  if asset["state"] == "uploaded" and 0 < asset["size"] <= PREBUILT_LIMIT]
     targets = {}
     legacy = {}
@@ -380,6 +372,34 @@ def _prebuilt_targets(tag):
             continue
         targets[env] = {"env": env, "arch": arch, "assets": assets}
 
+    return targets
+
+
+def _prebuilt_targets(tag):
+    repo = _parse_github_repo(MESHCORE_REPO_URL)
+    if (not repo or not _prebuilt_family(tag) or
+            tag not in _get_releases(MESHCORE_REPO_URL, include_prereleases=True)):
+        return None
+    owner, name = repo
+    cache_key = (owner, name, tag)
+    with RELEASES_LOCK:
+        expires, cached = PREBUILT_CACHE.get(cache_key, (0, []))
+        if time.monotonic() < expires:
+            return cached
+
+    url = f"https://api.github.com/repos/{owner}/{name}/releases/tags/{quote(tag, safe='')}"
+    req = urllib.request.Request(url, headers={"User-Agent": "MeshCore-Builder/1.0"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as response:
+            release = json.load(response)
+    except HTTPError as exc:
+        if exc.code != 404:
+            raise
+        return None
+    if release["draft"] or release["tag_name"] != tag:
+        return None
+
+    targets = _collect_prebuilt_targets(release["assets"])
     result = sorted(targets.values(), key=lambda target: target["env"].casefold())
     for target in result:
         env = target["env"]
@@ -1478,9 +1498,11 @@ def api_repo_releases():
 
 @app.get("/api/prebuilt")
 def api_prebuilt_releases():
+    images = _get_releases(MESHCORE_REPO_URL, include_prereleases=True, require_images=True)
     releases = _get_releases(MESHCORE_REPO_URL, include_prereleases=True)
     return jsonify({"repo_url": MESHCORE_REPO_URL, "families": [
-        {"id": key, "label": label, "releases": [tag for tag in releases if _prebuilt_family(tag) == key]}
+        {"id": key, "label": label, "releases": [tag for tag in releases if _prebuilt_family(tag) == key],
+         "image_releases": [tag for tag in images if _prebuilt_family(tag) == key]}
         for key, (label, _) in PREBUILT_FAMILIES.items()
     ]})
 
