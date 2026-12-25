@@ -819,7 +819,7 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     page.add_init_script("Object.defineProperty(navigator, 'serial', {value: undefined})")
     page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
         {"id": "bbn", "label": "BBN Brew", "releases": [empty_tag, tag], "image_releases": [tag]},
-        {"id": "noc01", "label": "Just NOC", "releases": []},
+        {"id": "noc01", "label": "Just NOC", "releases": [], "source_branch": "repeater-filter-noc-schema-01"},
         {"id": "noc02", "label": "NOC + Dale’s spam model", "releases": []},
     ]}))
     page.route(f"**/api/prebuilt/{tag}", lambda route: route.fulfill(json={"targets": [
@@ -847,6 +847,9 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     )
     page.select_option("#prebuiltFamily", "noc01")
     expect(page.locator("#prebuiltNote")).to_contain_text("No released images")
+    expect(page.get_by_role("link", name="Build this firmware from source")).to_have_attribute(
+        "href", "?mode=custom&branch=repeater-filter-noc-schema-01"
+    )
     expect(page.locator("#flashContainer")).to_be_hidden()
     assert "/api/build" not in requests
     assert "/api/branches" not in requests

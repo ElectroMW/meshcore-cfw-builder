@@ -1008,6 +1008,12 @@
     if (!tag) {
       note.textContent = missingRequestedTag ? 'The requested release is unavailable. Choose another release.'
         : 'No released images are available for this firmware type yet. Use Custom builds to build from source.';
+      const family = prebuiltFamilies.find(item => item.id === document.getElementById('prebuiltFamily').value);
+      if (!missingRequestedTag && family?.source_branch) {
+        buildLink.textContent = 'Build this firmware from source';
+        buildLink.href = `?${new URLSearchParams({mode: 'custom', branch: family.source_branch})}`;
+        buildLink.hidden = false;
+      }
       return;
     }
     note.textContent = 'Loading available hardware…';
@@ -1020,6 +1026,7 @@
       : !prebuiltTargets.length ? 'This release has no prebuilt images. Choose another tag or use Custom builds.'
       : '';
     if (!prebuiltTargets.length) {
+      buildLink.textContent = 'Build this release from source';
       buildLink.href = `?${new URLSearchParams({mode: 'custom', branch: `repo-release:${tag}`})}`;
       buildLink.hidden = false;
     }

@@ -290,7 +290,7 @@ def _get_releases(repo_url: str, *, include_prereleases: bool = False,
             with RELEASES_LOCK:
                 RELEASES_CACHE[all_key] = (time.monotonic() + refresh_delay, releases)
             releases = with_images
-            refresh_delay = 60
+            refresh_delay = 180
     except (OSError, ValueError, KeyError, TypeError) as exc:
         app.logger.warning("Firmware release lookup failed for %s/%s: %s", owner, name, exc)
         releases = cached
@@ -306,9 +306,9 @@ def _get_official_releases() -> dict[str, str]:
 
 
 PREBUILT_FAMILIES = {
-    "bbn": ("BBN Brew", "bbn-brew-v"),
-    "noc01": ("Just NOC (jhuebert’s filter)", "noc-schema-01-v"),
-    "noc02": ("NOC + Dale’s spam model", "noc-schema-02-v"),
+    "bbn": ("BBN Brew", "bbn-brew-v", "bbn-brew"),
+    "noc01": ("Just NOC (jhuebert’s filter)", "noc-schema-01-v", "repeater-filter-noc-schema-01"),
+    "noc02": ("NOC + Dale’s spam model", "noc-schema-02-v", "repeater-filter-noc-schema-02"),
 }
 PREBUILT_ASSET = re.compile(r"(?P<env>[A-Za-z0-9_-]{1,100})--(?P<arch>esp32|nrf52|rp2040|stm32)\.(?P<format>bin|zip|uf2|hex)")
 LEGACY_PREBUILT_ASSET = re.compile(
@@ -324,7 +324,7 @@ PREBUILT_CACHE = {}
 
 
 def _prebuilt_family(tag):
-    return next((key for key, (_, prefix) in PREBUILT_FAMILIES.items()
+    return next((key for key, (_, prefix, _) in PREBUILT_FAMILIES.items()
                  if re.fullmatch(re.escape(prefix) + r"[0-9][A-Za-z0-9._-]{0,79}", tag)), None)
 
 
@@ -1501,9 +1501,10 @@ def api_prebuilt_releases():
     images = _get_releases(MESHCORE_REPO_URL, include_prereleases=True, require_images=True)
     releases = _get_releases(MESHCORE_REPO_URL, include_prereleases=True)
     return jsonify({"repo_url": MESHCORE_REPO_URL, "families": [
-        {"id": key, "label": label, "releases": [tag for tag in releases if _prebuilt_family(tag) == key],
+        {"id": key, "label": label, "source_branch": source_branch,
+         "releases": [tag for tag in releases if _prebuilt_family(tag) == key],
          "image_releases": [tag for tag in images if _prebuilt_family(tag) == key]}
-        for key, (label, _) in PREBUILT_FAMILIES.items()
+        for key, (label, _, source_branch) in PREBUILT_FAMILIES.items()
     ]})
 
 
