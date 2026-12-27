@@ -939,7 +939,7 @@ def test_gotcha_groups_with_no_board_show_only_general_points(page, server_url):
     expect(page.locator("#gotchasBefore")).to_be_visible()
     before = shown(page, "gotchasBefore")
     assert "v1.19.0 or later" in before and before.count("|") == 0
-    for text in ("--esp32-wifi-update.bin", "--nrf52.zip", "transmit power limit"):
+    for text in ("--esp32-wifi-update.bin", "--nrf52.zip", "transmit power"):
         assert text not in before
     assert shown(page, "gotchasDuring").count("|") == 0
     assert shown(page, "gotchasAfter").count("|") == 2
@@ -968,18 +968,32 @@ def test_gotchas_follow_the_selected_board_in_custom_builds(page, server_url):
     expect(page.locator("#stm32Note")).to_be_hidden()
 
 
-def test_bbn_only_gotchas_need_the_bbn_branch(page, server_url):
+@pytest.mark.parametrize("env, limit", [
+    ("Station_G2_repeater", "19 dBm"), ("Xiao_nrf52_E22P_repeater", "20 dBm"),
+    ("ikoka_nano_nrf_e22p_30dbm_room_server", "20 dBm"), ("meshnology_w12_companion_radio_ble", "13 dBm"),
+    ("heltec_v4_repeater", None), ("Station_G3_ESP32_repeater", None),
+    ("ikoka_nano_nrf_30dbm_repeater", None), ("Xiao_nrf52_repeater", None),
+])
+def test_power_limit_shows_only_for_boards_that_have_one(page, server_url, env, limit):
     _route_custom(page, ["main", "bbn-brew"])
-    page.goto(server_url + "/?mode=custom&branch=main")
-    expect(page.locator("#variantSelect option")).to_have_count(4)
-    assert "amplifier" not in shown(page, "gotchasBefore")
-    assert "Going back to 0.3" not in shown(page, "gotchasBefore")
-    page.select_option("#branchSelect", "bbn-brew")
-    expect(page.locator("#variantSelect option")).to_have_count(4)
-    for text in ("to protect their amplifier", "Station G2 19 dBm", "Going back to 0.3", "second radio"):
-        assert text in shown(page, "gotchasBefore")
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": [
+        {"id": "board", "label": "Board", "arch": "esp32", "envs": [{"id": env, "type": "repeater", "label": "Repeater"}]}]}))
+    note = page.locator("#txLimitNote")
+    page.goto(server_url + "/?mode=custom&branch=bbn-brew")
+    expect(page.locator("#variantSelect option")).to_have_count(2)
+    assert "transmit power" not in shown(page, "gotchasBefore")
+    page.select_option("#variantSelect", "board")
+    before = shown(page, "gotchasBefore")
+    if limit:
+        assert f"limited to {limit}" in before
+    else:
+        assert "transmit power" not in before
+    assert "0.3" not in before
+    # Other firmware doesn't enforce the limit.
     page.select_option("#branchSelect", "main")
-    assert "amplifier" not in shown(page, "gotchasBefore")
+    expect(page.locator("#variantSelect option")).to_have_count(2)
+    page.select_option("#variantSelect", "board")
+    expect(note).to_have_attribute("hidden", "")
 
 
 def test_gotchas_follow_the_prebuilt_family_and_board(page, server_url):
@@ -987,18 +1001,21 @@ def test_gotchas_follow_the_prebuilt_family_and_board(page, server_url):
         {"id": "bbn", "label": "BBN Brew", "releases": ["bbn-brew-v0.8.0"], "image_releases": ["bbn-brew-v0.8.0"]},
         {"id": "noc02", "label": "Other", "releases": ["v1"], "image_releases": ["v1"]},
     ]}))
-    targets = [{"env": "rak", "label": "RAK4631", "arch": "nrf52", "assets": {"uf2": "rak--nrf52.uf2"}}]
+    targets = [{"env": "rak", "label": "RAK4631", "arch": "nrf52", "assets": {"uf2": "rak--nrf52.uf2"}},
+               {"env": "Station_G2_repeater", "label": "Station G2", "arch": "esp32", "assets": {"bin": "g2--esp32.bin"}}]
     for tag in ("bbn-brew-v0.8.0", "v1"):
         page.route(f"**/api/prebuilt/{tag}", lambda route: route.fulfill(json={"targets": targets}))
-    page.route("**/api/prebuilt/*/rak--nrf52.uf2", lambda route: route.fulfill(body=b"UF2"))
+    page.route("**/api/prebuilt/*/*-*", lambda route: route.fulfill(body=b"FW"))
     page.goto(server_url)
     expect(page.locator("#prebuiltFamily")).to_have_value("bbn")
-    expect(page.locator("#prebuiltHardware option")).to_have_count(2)
-    assert "to protect their amplifier" in shown(page, "gotchasBefore")
+    expect(page.locator("#prebuiltHardware option")).to_have_count(3)
+    page.select_option("#prebuiltHardware", "Station_G2_repeater")
+    assert "limited to 19 dBm" in shown(page, "gotchasBefore")
     page.select_option("#prebuiltHardware", "rak")
     expect(page.locator("#statusBadge")).to_have_text("Ready")
     assert "--nrf52.zip" in shown(page, "gotchasBefore")
     assert "5 to 10 minutes" in shown(page, "gotchasDuring")
+    assert "amplifier" not in shown(page, "gotchasBefore")
     page.select_option("#prebuiltFamily", "noc02")
     assert "amplifier" not in shown(page, "gotchasBefore")
 

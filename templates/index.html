@@ -677,9 +677,7 @@
       <ul class="gotcha-list">
         <li data-gotcha-arch="esp32">The <code>--esp32.bin</code> file is only for USB. The <code>--esp32-wifi-update.bin</code> file is only for the repeater’s Wi-Fi update page.</li>
         <li data-gotcha-arch="nrf52">The <code>.uf2</code> file is for the USB drive that appears in bootloader mode. The <code>--nrf52.zip</code> file is for Bluetooth updates. Don’t unzip it.</li>
-        <li data-gotcha-build="bbn">BBN Brew has dropped some things since 0.3: the second radio, updates over LoRa and online, spam models over LoRa, and identity sign on room servers and sensors.</li>
-        <li data-gotcha-build="bbn">Going back to 0.3 loses your filter, spam, fleet, battery, ham and bot settings.</li>
-        <li data-gotcha-build="bbn">Some boards have a transmit power limit, to protect their amplifier. Station G2 19 dBm, E22P boards 20, Meshnology W12 13. These are the radio chip’s setting, and the board’s amplifier adds to it. Rules on power differ by country, so check yours.</li>
+        <li id="txLimitNote" hidden>This board’s transmit power is limited to <strong id="txLimitValue"></strong>, to protect its amplifier. That is the radio chip’s setting, and the amplifier adds to it. Rules on power differ by country, so check yours.</li>
         <li>Going back to standard MeshCore? Use v1.19.0 or later. Older versions may not read the saved settings.</li>
       </ul>
     </details>
@@ -1570,28 +1568,32 @@
   }
 
   // ── Known gotchas: show the ones that fit the chosen board and build ───────
+  // Boards whose amplifier needs less than the radio chip's full power, by build name.
+  const TX_LIMITS = [[/^Station_G2_/i, 19], [/_e22p_/i, 20], [/^meshnology_w12_/i, 13]];
+
   function currentSelection() {
     const prebuilt = firmwareMode === 'prebuilt';
-    let arch = '', bbn = false;
+    let arch = '', env = '', bbn = false;
     if (prebuilt) {
-      const env = document.getElementById('prebuiltHardware').value;
+      env = document.getElementById('prebuiltHardware').value;
       arch = (prebuiltTargets.find(target => target.env === env) || {}).arch || '';
       bbn = document.getElementById('prebuiltFamily').value === 'bbn';
     } else {
+      env = currentEnv || '';
       arch = currentArch;
       bbn = currentBranch === 'bbn-brew' || currentBranch.startsWith('repo-release:bbn-brew-v');
     }
-    return {arch, bbn};
+    return {arch, env, bbn};
   }
 
   function refreshGotchas() {
-    const {arch, bbn} = currentSelection();
+    const {arch, env, bbn} = currentSelection();
     for (const item of document.querySelectorAll('[data-gotcha-arch]')) {
       item.hidden = item.dataset.gotchaArch !== arch;
     }
-    for (const item of document.querySelectorAll('[data-gotcha-build]')) {
-      item.hidden = !(item.dataset.gotchaBuild === 'bbn' && bbn);
-    }
+    const limit = bbn && (TX_LIMITS.find(([name]) => name.test(env)) || [])[1];
+    document.getElementById('txLimitNote').hidden = !limit;
+    document.getElementById('txLimitValue').textContent = limit ? `${limit} dBm` : '';
     for (const box of document.querySelectorAll('.gotcha-more')) {
       box.hidden = !box.querySelector('li:not([hidden])');
     }
