@@ -419,6 +419,13 @@
       line-height: 1.55;
       overflow-wrap: anywhere;
     }
+    .startup-note {
+      margin: 0.9rem 0 0;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      line-height: 1.55;
+    }
+    .startup-note strong { color: var(--text); }
     .backup-warning p { margin: 0; }
     .backup-warning details { margin-top: 0.35rem; }
     .backup-warning summary, .backup-warning a { color: var(--accent); }
@@ -800,6 +807,8 @@
         </div>
         <div class="flash-note" id="flashNote">Requires Chrome or Edge &nbsp;·&nbsp; Connect device via USB, then select it from the port picker</div>
       </div>
+
+      <p class="startup-note" id="startupNote"><strong>Allow a minute to start.</strong> The extra features make start-up slower than on standard MeshCore. After flashing or a restart, wait a full minute before you decide it isn’t working, and don’t unplug it. The first start can take longer.</p>
 
       <details class="other-firmware" id="uf2Fallback" hidden>
         <summary>Use a UF2 file instead</summary>
@@ -1977,7 +1986,7 @@
         fill.style.width = percent + '%';
         status.textContent = `Flashing… ${percent}%`;
       });
-      status.textContent = '✓ Flash complete. Wait for the device to reboot.';
+      status.textContent = '✓ Flash complete. Allow a minute for the device to start.';
       consoleLog('[dfu] Firmware transfer complete.\n', 'sys');
     } catch (e) {
       showUf2Fallback();
@@ -2091,7 +2100,7 @@
       await transport.disconnect();
 
       fill.style.width = '100%';
-      statusText.textContent = '✓ Flash complete. Reset the device if needed.';
+      statusText.textContent = '✓ Flash complete. Reset the device if needed, then allow a minute for it to start.';
       btnText.textContent = '✓ Flashed Successfully';
       btn.style.background = '#1a5c38';
       consoleLog('[flash] ✓ Complete. Reset the device if needed.\n', 'sys');

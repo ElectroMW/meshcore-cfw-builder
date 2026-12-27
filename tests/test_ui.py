@@ -876,3 +876,17 @@ def test_backup_warning_is_shown_before_download_and_flash(page, server_url, wid
             id => box.compareDocumentPosition(document.getElementById(id)) & after);
     }""")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_startup_time_notice_is_shown_by_the_flash_button(page, server_url, width):
+    """People are told to wait a minute before deciding a board isn't working."""
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(server_url)
+    note = page.locator("#startupNote")
+    expect(note).to_be_visible()
+    expect(note).to_contain_text("wait a full minute")
+    assert page.evaluate("""() => document.getElementById('flashContainer').compareDocumentPosition(
+        document.getElementById('startupNote')) & Node.DOCUMENT_POSITION_FOLLOWING""")
+    assert page.content().count("llow a minute for") == 2
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
