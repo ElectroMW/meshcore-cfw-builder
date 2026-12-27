@@ -1417,3 +1417,47 @@ def test_prebuilt_catalog_serves_only_matching_release_assets(client, monkeypatc
     assert client.get(f"/api/prebuilt/{tag}/unknown--esp32.bin").status_code == 404
     assert client.get("/api/prebuilt/v1.1.0").status_code == 404
     assert len([url for url in urls if url.endswith(f"/releases/tags/{tag}")]) == 1
+
+
+def test_prebuilt_wifi_update_file_is_never_the_usb_image(client, monkeypatch):
+    """Each ESP32 release also carries <target>--esp32-wifi-update.bin, the app-only
+    file for the repeater's Wi-Fi update page. It must never be offered, or served,
+    as a USB image: USB flashing writes the merged file at offset 0."""
+    tag = "bbn-brew-v1.0.0"
+    merged = "heltec_v4_repeater--esp32.bin"
+    wifi = "heltec_v4_repeater--esp32-wifi-update.bin"
+    wifi_only = "orphan_room_server--esp32-wifi-update.bin"
+    # An older release keeps the legacy names: -merged is the USB image, the plain
+    # .bin is app-only. Mixing a wifi-update file in must not change that.
+    legacy_merged = "Heltec_v3_repeater-v1.19.0-a292187-merged.bin"
+    legacy_wifi = "Heltec_v3_repeater--esp32-wifi-update.bin"
+    assert _wifi_names_ignored_by_both_patterns([wifi, wifi_only, legacy_wifi])
+    monkeypatch.setattr(app_module, "MESHCORE_REPO_URL", "https://github.com/example/MeshCore.git")
+    monkeypatch.setattr(app_module, "PREBUILT_CACHE", {})
+    monkeypatch.setattr(app_module, "_get_releases", lambda *a, **kw: {tag: ""})
+    urls = []
+
+    def fetch(req, timeout):
+        urls.append(req.full_url)
+        if req.full_url.endswith(f"/releases/tags/{tag}"):
+            assets = [{"name": name, "state": "uploaded", "size": 100}
+                      for name in (wifi, merged, wifi_only, legacy_merged, legacy_wifi, "SHA256SUMS.txt")]
+            return io.BytesIO(json.dumps({"tag_name": tag, "draft": False, "assets": assets}).encode())
+        pytest.fail(f"Unexpected outgoing request {req.full_url}")
+
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", fetch)
+    targets = client.get(f"/api/prebuilt/{tag}").json["targets"]
+    assert [(t["env"], t["arch"], t["assets"]) for t in targets] == [
+        ("Heltec_v3_repeater", "esp32", {"bin": legacy_merged}),
+        ("heltec_v4_repeater", "esp32", {"bin": merged}),
+    ]
+    served = [name for t in targets for name in t["assets"].values()]
+    assert wifi not in served and wifi_only not in served and legacy_wifi not in served
+    for name in (wifi, wifi_only, legacy_wifi):
+        assert client.get(f"/api/prebuilt/{tag}/{name}").status_code == 404
+    assert not any(wifi in url for url in urls)
+
+
+def _wifi_names_ignored_by_both_patterns(names):
+    return not any(app_module.PREBUILT_ASSET.fullmatch(n) or app_module.LEGACY_PREBUILT_ASSET.fullmatch(n)
+                   for n in names)
