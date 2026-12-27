@@ -409,6 +409,24 @@
       margin-top: 0.4rem;
     }
 
+    .backup-warning {
+      margin: 0.9rem 0;
+      padding: 0.7rem 0.9rem;
+      border: 1px solid var(--warn);
+      border-radius: 8px;
+      background: color-mix(in srgb, var(--warn) 10%, transparent);
+      font-size: 0.85rem;
+      line-height: 1.55;
+      overflow-wrap: anywhere;
+    }
+    .backup-warning p { margin: 0; }
+    .backup-warning details { margin-top: 0.35rem; }
+    .backup-warning summary, .backup-warning a { color: var(--accent); }
+    .backup-warning summary { cursor: pointer; }
+    .backup-warning ol { margin: 0.5rem 0 0.5rem 1.25rem; }
+    .backup-warning li { margin-bottom: 0.3rem; }
+    .backup-warning details p + p { margin-top: 0.4rem; }
+
     /* ── Debug panel ── */
     .debug-panel {
       display: none;
@@ -743,6 +761,21 @@
           </svg>
           <span>Configure your firmware and click Build</span>
         </div>
+      </div>
+      <div class="backup-warning" id="backupWarning" role="note">
+        <p><strong>Back up first.</strong> Flashing can erase your device’s identity and settings.</p>
+        <details>
+          <summary>How to back up a repeater or room server</summary>
+          <ol>
+            <li>Connect it by USB. In Chrome or Edge, open <a href="https://flasher.meshcore.io" target="_blank" rel="noopener">flasher.meshcore.io</a>, choose <strong>Console</strong> and select your device.</li>
+            <li>Run <code>get prv.key</code> and save the result somewhere private. <strong>Anyone who has this key can pose as your device</strong>, so never share it or post a screenshot.</li>
+            <li>Save the results of <code>get name</code>, <code>get radio</code>, <code>get tx</code>, <code>get lat</code>, <code>get lon</code>, <code>get guest.password</code>, <code>get acl</code> and <code>region</code>.</li>
+            <li>Make a note of your admin password. The device can’t show it.</li>
+            <li>Close the console before you flash.</li>
+          </ol>
+          <p>If it starts as a new device afterwards, run <code>set prv.key</code> followed by a space and your saved key, then <code>reboot</code>. Then enter your settings again.</p>
+          <p><code>get prv.key</code> works only over USB. A companion doesn’t have these commands.</p>
+        </details>
       </div>
       <button type="button" class="download-btn" id="downloadBtn">Download firmware</button>
       <p class="flash-note" id="downloadNote" hidden>Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.</p>

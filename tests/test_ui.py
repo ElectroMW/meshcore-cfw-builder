@@ -855,3 +855,24 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     assert "/api/branches" not in requests
     page.get_by_role("radio", name="Custom builds").check()
     expect(page.locator("#buildBtn")).to_be_visible()
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_backup_warning_is_shown_before_download_and_flash(page, server_url, width):
+    """Everyone sees the backup warning, with working steps, before they can flash."""
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(server_url)
+    warning = page.locator("#backupWarning")
+    expect(warning).to_be_visible()
+    expect(warning).to_contain_text("Back up first.")
+    expect(page.get_by_text("get prv.key").first).to_be_hidden()
+    warning.locator("summary").click()
+    expect(warning.locator("ol")).to_be_visible()
+    for command in ("get prv.key", "get name", "get radio", "get acl", "region", "set prv.key", "reboot"):
+        expect(warning).to_contain_text(command)
+    assert page.evaluate("""() => {
+        const after = Node.DOCUMENT_POSITION_FOLLOWING, box = document.getElementById('backupWarning');
+        return ['downloadBtn', 'flashContainer', 'uf2Fallback', 'otherFirmware'].every(
+            id => box.compareDocumentPosition(document.getElementById(id)) & after);
+    }""")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
