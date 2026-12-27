@@ -447,7 +447,7 @@
     }
     .gotcha-more[hidden], .gotcha-stop[hidden], .gotcha-list li[hidden] { display: none; }
     .gotcha-more summary { color: var(--accent); cursor: pointer; }
-    .gotcha-more code { color: var(--text); }
+    .gotcha-more code { color: var(--text); white-space: nowrap; }
     .gotcha-stop {
       margin: 0.9rem 0;
       padding: 0.7rem 0.9rem;
@@ -867,9 +867,9 @@
       <details class="gotcha-more" id="gotchasAfter">
         <summary>After the update</summary>
         <ul class="gotcha-list">
-          <li>Change the default admin password, <code>password</code>. Until you do, anyone can log in, and identity sign is refused over the mesh.</li>
+          <li>Change the default admin password, <code>password</code>. Until you do, anyone can log in.</li>
           <li><code>NOT SAVED</code> means the setting will be lost at a restart. Run <code>settings</code> to see whether everything is saved.</li>
-          <li><code>ver</code> still says v1.19.0. Use <code>noc caps</code> to see which build is running.</li>
+          <li><code>ver</code> still starts with v1.19.0, the MeshCore version these builds are based on. Use <code>noc caps</code> to see which build is running.</li>
         </ul>
       </details>
 
