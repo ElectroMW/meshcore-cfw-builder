@@ -1466,3 +1466,18 @@ def test_prebuilt_wifi_update_file_is_never_the_usb_image(client, monkeypatch):
 def _wifi_names_ignored_by_both_patterns(names):
     return not any(app_module.PREBUILT_ASSET.fullmatch(n) or app_module.LEGACY_PREBUILT_ASSET.fullmatch(n)
                    for n in names)
+
+
+def test_release_list_cut_off_keeps_the_last_good_one(monkeypatch):
+    import http.client
+
+    class CutOff:
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self, *args): raise http.client.IncompleteRead(b"[", 10)
+
+    url = "https://github.com/example/cut-off"
+    key = ("example", "cut-off", False, False)
+    monkeypatch.setitem(app_module.RELEASES_CACHE, key, (0, {"v1": "2026-01-01"}))
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", lambda *args, **kwargs: CutOff())
+    assert app_module._get_releases(url) == {"v1": "2026-01-01"}

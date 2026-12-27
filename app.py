@@ -3,6 +3,7 @@ MeshCore Firmware Web Builder
 Clones the latest MeshCore from GitHub, applies custom flags, builds, and serves the merged .bin
 """
 
+import http.client
 import configparser
 import hashlib
 import io
@@ -291,7 +292,7 @@ def _get_releases(repo_url: str, *, include_prereleases: bool = False,
                 RELEASES_CACHE[all_key] = (time.monotonic() + refresh_delay, releases)
             releases = with_images
             refresh_delay = 180
-    except (OSError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError) as exc:
         app.logger.warning("Firmware release lookup failed for %s/%s: %s", owner, name, exc)
         releases = cached
         refresh_delay = 60
