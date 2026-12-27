@@ -434,6 +434,29 @@
     .backup-warning li { margin-bottom: 0.3rem; }
     .backup-warning details p + p { margin-top: 0.4rem; }
 
+    .gotcha-head { margin-bottom: 0.2rem; }
+    .gotcha-list { margin: 0.4rem 0 0 1.25rem; }
+    .gotcha-list li { margin-bottom: 0.4rem; }
+    .gotcha-list li > details { margin-top: 0.35rem; }
+    .gotcha-more {
+      margin: 0.9rem 0;
+      color: var(--text-muted);
+      font-size: 0.85rem;
+      line-height: 1.55;
+      overflow-wrap: anywhere;
+    }
+    .gotcha-more[hidden], .gotcha-stop[hidden], .gotcha-list li[hidden] { display: none; }
+    .gotcha-more summary { color: var(--accent); cursor: pointer; }
+    .gotcha-more code { color: var(--text); }
+    .gotcha-stop {
+      margin: 0.9rem 0;
+      padding: 0.7rem 0.9rem;
+      border: 1px solid var(--warn);
+      border-radius: 8px;
+      font-size: 0.85rem;
+      line-height: 1.55;
+    }
+
     /* ── Debug panel ── */
     .debug-panel {
       display: none;
@@ -626,6 +649,43 @@
   <!-- ── Left column: config ── -->
   <div>
     <div class="card">
+    <div class="backup-warning" id="backupWarning" role="note" aria-label="Before you flash">
+      <p class="gotcha-head"><strong>Before you flash</strong></p>
+      <ul class="gotcha-list">
+        <li><strong>Back up first.</strong> Do this whatever firmware you are moving to or from. Flashing can erase your device’s identity and settings. Losing them is unlikely, but without your key the repeater comes back as a new one.
+          <details>
+            <summary>How to back up a repeater or room server</summary>
+            <ol>
+              <li>Connect it by USB. In Chrome or Edge, open <a href="https://flasher.meshcore.io" target="_blank" rel="noopener">flasher.meshcore.io</a>, choose <strong>Console</strong> and select your device.</li>
+              <li>Run <code>get prv.key</code> and save the result somewhere private. <strong>Anyone who has this key can pose as your device</strong>, so never share it or post a screenshot.</li>
+              <li>Save the results of <code>get name</code>, <code>get radio</code>, <code>get tx</code>, <code>get lat</code>, <code>get lon</code>, <code>get guest.password</code>, <code>get acl</code> and <code>region</code>.</li>
+              <li>Make a note of your admin password. The device can’t show it.</li>
+              <li>Close the console before you flash.</li>
+            </ol>
+            <p>If it starts as a new device afterwards, run <code>set prv.key</code> followed by a space and your saved key, then <code>reboot</code>. Then enter your settings again.</p>
+            <p><code>get prv.key</code> works only over USB. A companion doesn’t have these commands.</p>
+          </details>
+        </li>
+        <li><strong>Try it first on a repeater you can reach.</strong> Only the Heltec V4, RAK4631 and SenseCAP Solar P1 have been tested on real hardware so far.</li>
+        <li><strong>Pick the exact board and radio chip.</strong> SX1262 and SX1276 files are not interchangeable. The wrong one won’t start.</li>
+        <li><strong>Never choose a full erase on a repeater in service.</strong> It wipes the identity and settings.</li>
+      </ul>
+    </div>
+
+    <details class="gotcha-more" id="gotchasBefore">
+      <summary>More to know before you choose a file</summary>
+      <ul class="gotcha-list">
+        <li data-gotcha-arch="esp32">The <code>--esp32.bin</code> file is only for USB. The <code>--esp32-wifi-update.bin</code> file is only for the repeater’s Wi-Fi update page.</li>
+        <li data-gotcha-arch="nrf52">The <code>.uf2</code> file is for the USB drive that appears in bootloader mode. The <code>--nrf52.zip</code> file is for Bluetooth updates. Don’t unzip it.</li>
+        <li data-gotcha-build="bbn">BBN Brew has dropped some things since 0.3: the second radio, updates over LoRa and online, spam models over LoRa, and identity sign on room servers and sensors.</li>
+        <li data-gotcha-build="bbn">Going back to 0.3 loses your filter, spam, fleet, battery, ham and bot settings.</li>
+        <li data-gotcha-build="bbn">Some boards have a transmit power limit, to protect their amplifier. Station G2 19 dBm, E22P boards 20, Meshnology W12 13. These are the radio chip’s setting, and the board’s amplifier adds to it. Rules on power differ by country, so check yours.</li>
+        <li>Going back to standard MeshCore? Use v1.19.0 or later. Older versions may not read the saved settings.</li>
+      </ul>
+    </details>
+
+    <p class="gotcha-stop" id="stm32Note" role="note" hidden><strong>This board can’t run these builds.</strong> Repeaters on STM32 boards (Wio-E5, RAK3172, Tiny Relay, LilyGo T3-STM32, Nucleo WL55JC) don’t have the room.</p>
+
       <fieldset class="firmware-modes">
         <legend>Firmware source</legend>
         <label><input type="radio" name="firmwareMode" value="prebuilt" checked onchange="selectFirmwareMode(this.value)"> Flash a prebuilt image</label>
@@ -769,21 +829,6 @@
           <span>Configure your firmware and click Build</span>
         </div>
       </div>
-      <div class="backup-warning" id="backupWarning" role="note">
-        <p><strong>Back up first.</strong> Flashing can erase your device’s identity and settings.</p>
-        <details>
-          <summary>How to back up a repeater or room server</summary>
-          <ol>
-            <li>Connect it by USB. In Chrome or Edge, open <a href="https://flasher.meshcore.io" target="_blank" rel="noopener">flasher.meshcore.io</a>, choose <strong>Console</strong> and select your device.</li>
-            <li>Run <code>get prv.key</code> and save the result somewhere private. <strong>Anyone who has this key can pose as your device</strong>, so never share it or post a screenshot.</li>
-            <li>Save the results of <code>get name</code>, <code>get radio</code>, <code>get tx</code>, <code>get lat</code>, <code>get lon</code>, <code>get guest.password</code>, <code>get acl</code> and <code>region</code>.</li>
-            <li>Make a note of your admin password. The device can’t show it.</li>
-            <li>Close the console before you flash.</li>
-          </ol>
-          <p>If it starts as a new device afterwards, run <code>set prv.key</code> followed by a space and your saved key, then <code>reboot</code>. Then enter your settings again.</p>
-          <p><code>get prv.key</code> works only over USB. A companion doesn’t have these commands.</p>
-        </details>
-      </div>
       <button type="button" class="download-btn" id="downloadBtn">Download firmware</button>
       <p class="flash-note" id="downloadNote" hidden>Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.</p>
 
@@ -809,6 +854,24 @@
       </div>
 
       <p class="startup-note" id="startupNote"><strong>Allow a minute to start.</strong> The extra features make start-up slower than on standard MeshCore. After flashing or a restart, wait a full minute before you decide it isn’t working, and don’t unplug it. The first start can take longer.</p>
+
+      <details class="gotcha-more" id="gotchasDuring">
+        <summary>During the update</summary>
+        <ul class="gotcha-list">
+          <li>For any update that isn’t over USB, you need to be near the repeater. You can send <code>start ota</code> over the mesh, but the file goes over Wi-Fi or Bluetooth.</li>
+          <li data-gotcha-arch="esp32">On the Wi-Fi update page, getting stuck at 100% or losing the connection is normal, whether the update worked or was refused. Check the version afterwards.</li>
+          <li data-gotcha-arch="nrf52">A Bluetooth update takes 5 to 10 minutes. Stay close. If it breaks off, most boards switch Bluetooth off and need USB. Your key and settings survive. The OTAFIX bootloader avoids this, so install it before a repeater goes somewhere hard to reach.</li>
+        </ul>
+      </details>
+
+      <details class="gotcha-more" id="gotchasAfter">
+        <summary>After the update</summary>
+        <ul class="gotcha-list">
+          <li>Change the default admin password, <code>password</code>. Until you do, anyone can log in, and identity sign is refused over the mesh.</li>
+          <li><code>NOT SAVED</code> means the setting will be lost at a restart. Run <code>settings</code> to see whether everything is saved.</li>
+          <li><code>ver</code> still says v1.19.0. Use <code>noc caps</code> to see which build is running.</li>
+        </ul>
+      </details>
 
       <details class="other-firmware" id="uf2Fallback" hidden>
         <summary>Use a UF2 file instead</summary>
@@ -1028,6 +1091,7 @@
   }
 
   function selectPrebuiltFamily(id, restore = false) {
+    refreshGotchas();
     const family = prebuiltFamilies.find(family => family.id === id);
     const tags = family?.releases || [];
     const requested = restore ? _getParam('tag') : null;
@@ -1209,6 +1273,7 @@
 
   async function onBranchChange(branch) {
     currentBranch = branch;
+    refreshGotchas();
     updateRepoLink(branch);
     // Reset variant/env/flag state
     allVariants = [];
@@ -1270,6 +1335,7 @@
     currentEnv     = null;
     currentEnvType = '';
     currentArch    = '';
+    refreshGotchas();
     document.getElementById('bootInstructions').hidden = true;
     document.getElementById('combinedWifiNote').hidden = true;
     envSelect.innerHTML = '';
@@ -1324,6 +1390,7 @@
       hasInstructions ||= !steps.hidden;
     }
     bootInstructions.hidden = !hasInstructions;
+    refreshGotchas();
     renderFlags(restoreSelection);
     document.getElementById('flagsTitle').style.display = 'block';
     document.getElementById('flagsToggleRow').style.display = 'flex';
@@ -1502,10 +1569,40 @@
     txt.textContent = on ? 'Building…' : '⚡ Build Firmware';
   }
 
+  // ── Known gotchas: show the ones that fit the chosen board and build ───────
+  function currentSelection() {
+    const prebuilt = firmwareMode === 'prebuilt';
+    let arch = '', bbn = false;
+    if (prebuilt) {
+      const env = document.getElementById('prebuiltHardware').value;
+      arch = (prebuiltTargets.find(target => target.env === env) || {}).arch || '';
+      bbn = document.getElementById('prebuiltFamily').value === 'bbn';
+    } else {
+      arch = currentArch;
+      bbn = currentBranch === 'bbn-brew' || currentBranch.startsWith('repo-release:bbn-brew-v');
+    }
+    return {arch, bbn};
+  }
+
+  function refreshGotchas() {
+    const {arch, bbn} = currentSelection();
+    for (const item of document.querySelectorAll('[data-gotcha-arch]')) {
+      item.hidden = item.dataset.gotchaArch !== arch;
+    }
+    for (const item of document.querySelectorAll('[data-gotcha-build]')) {
+      item.hidden = !(item.dataset.gotchaBuild === 'bbn' && bbn);
+    }
+    for (const box of document.querySelectorAll('.gotcha-more')) {
+      box.hidden = !box.querySelector('li:not([hidden])');
+    }
+    document.getElementById('stm32Note').hidden = arch !== 'stm32';
+  }
+
   function setStatus(status, label) {
     const badge = document.getElementById('statusBadge');
     badge.className = `status-badge status-${status}`;
     badge.textContent = label || (status.charAt(0).toUpperCase() + status.slice(1));
+    refreshGotchas();
   }
 
   function appendLog(text, cls) {
@@ -1791,6 +1888,7 @@
 
   // ── Init ───────────────────────────────────────────────────────────────────
   document.getElementById('buildBtn').disabled = true;
+  refreshGotchas();
   // ── Debug panel ────────────────────────────────────────────────────────────
   let debugOpen    = false;
   let debugFiles   = {};   // filename → content

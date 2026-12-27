@@ -890,3 +890,142 @@ def test_startup_time_notice_is_shown_by_the_flash_button(page, server_url, widt
         document.getElementById('startupNote')) & Node.DOCUMENT_POSITION_FOLLOWING""")
     assert page.content().count("llow a minute for") == 2
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+# ── Known gotchas ─────────────────────────────────────────────────────────────
+
+def _gotcha_variants():
+    return [{
+        "id": arch, "label": arch, "arch": arch,
+        "envs": [{"id": f"{arch}_repeater", "type": "repeater", "label": "Repeater"}],
+    } for arch in ("esp32", "nrf52", "stm32")]
+
+
+def _route_custom(page, branches):
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": branches}))
+    page.route("**/api/variants?*", lambda route: route.fulfill(
+        json={"status": "ready", "variants": _gotcha_variants()}))
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+def test_gotcha_list_is_visible_before_the_firmware_choice(page, server_url, width):
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(server_url)
+    box = page.locator("#backupWarning")
+    expect(box).to_be_visible()
+    for text in ("Back up first.", "Try it first on a repeater you can reach",
+                 "Heltec V4, RAK4631 and SenseCAP Solar P1", "exact board and radio chip",
+                 "Never choose a full erase"):
+        expect(box).to_contain_text(text)
+    expect(box.locator("> ul > li")).to_have_count(4)
+    # It comes before the firmware choice and every download or flash control.
+    assert page.evaluate("""() => {
+        const box = document.getElementById('backupWarning'), after = Node.DOCUMENT_POSITION_FOLLOWING;
+        return ['prebuiltFamily', 'variantSelect', 'downloadBtn', 'flashContainer']
+            .every(id => box.compareDocumentPosition(document.getElementById(id)) & after);
+    }""")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def shown(page, group):
+    """Text of the gotcha points a visitor can currently see in one group."""
+    return page.evaluate(
+        "id => [...document.querySelectorAll(`#${id} li:not([hidden])`)].map(li => li.textContent).join(' | ')",
+        group)
+
+
+def test_gotcha_groups_with_no_board_show_only_general_points(page, server_url):
+    page.goto(server_url + "/?mode=custom")
+    expect(page.locator("#gotchasBefore")).to_be_visible()
+    before = shown(page, "gotchasBefore")
+    assert "v1.19.0 or later" in before and before.count("|") == 0
+    for text in ("--esp32-wifi-update.bin", "--nrf52.zip", "transmit power limit"):
+        assert text not in before
+    assert shown(page, "gotchasDuring").count("|") == 0
+    assert shown(page, "gotchasAfter").count("|") == 2
+    expect(page.locator("#stm32Note")).to_be_hidden()
+
+
+def test_gotchas_follow_the_selected_board_in_custom_builds(page, server_url):
+    _route_custom(page, ["main", "bbn-brew"])
+    page.goto(server_url + "/?mode=custom&branch=main")
+    expect(page.locator("#variantSelect option")).to_have_count(4)
+    page.select_option("#variantSelect", "esp32")
+    assert "--esp32-wifi-update.bin" in shown(page, "gotchasBefore")
+    assert "--nrf52.zip" not in shown(page, "gotchasBefore")
+    assert "stuck at 100%" in shown(page, "gotchasDuring")
+    assert "Bluetooth update" not in shown(page, "gotchasDuring")
+    page.select_option("#variantSelect", "nrf52")
+    assert "--nrf52.zip" in shown(page, "gotchasBefore")
+    assert "--esp32-wifi-update.bin" not in shown(page, "gotchasBefore")
+    assert "5 to 10 minutes" in shown(page, "gotchasDuring")
+    assert "stuck at 100%" not in shown(page, "gotchasDuring")
+    expect(page.locator("#stm32Note")).to_be_hidden()
+    page.select_option("#variantSelect", "stm32")
+    expect(page.locator("#stm32Note")).to_be_visible()
+    expect(page.locator("#stm32Note")).to_contain_text("Wio-E5")
+    page.select_option("#variantSelect", "")
+    expect(page.locator("#stm32Note")).to_be_hidden()
+
+
+def test_bbn_only_gotchas_need_the_bbn_branch(page, server_url):
+    _route_custom(page, ["main", "bbn-brew"])
+    page.goto(server_url + "/?mode=custom&branch=main")
+    expect(page.locator("#variantSelect option")).to_have_count(4)
+    assert "amplifier" not in shown(page, "gotchasBefore")
+    assert "Going back to 0.3" not in shown(page, "gotchasBefore")
+    page.select_option("#branchSelect", "bbn-brew")
+    expect(page.locator("#variantSelect option")).to_have_count(4)
+    for text in ("to protect their amplifier", "Station G2 19 dBm", "Going back to 0.3", "second radio"):
+        assert text in shown(page, "gotchasBefore")
+    page.select_option("#branchSelect", "main")
+    assert "amplifier" not in shown(page, "gotchasBefore")
+
+
+def test_gotchas_follow_the_prebuilt_family_and_board(page, server_url):
+    page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
+        {"id": "bbn", "label": "BBN Brew", "releases": ["bbn-brew-v0.8.0"], "image_releases": ["bbn-brew-v0.8.0"]},
+        {"id": "noc02", "label": "Other", "releases": ["v1"], "image_releases": ["v1"]},
+    ]}))
+    targets = [{"env": "rak", "label": "RAK4631", "arch": "nrf52", "assets": {"uf2": "rak--nrf52.uf2"}}]
+    for tag in ("bbn-brew-v0.8.0", "v1"):
+        page.route(f"**/api/prebuilt/{tag}", lambda route: route.fulfill(json={"targets": targets}))
+    page.route("**/api/prebuilt/*/rak--nrf52.uf2", lambda route: route.fulfill(body=b"UF2"))
+    page.goto(server_url)
+    expect(page.locator("#prebuiltFamily")).to_have_value("bbn")
+    expect(page.locator("#prebuiltHardware option")).to_have_count(2)
+    assert "to protect their amplifier" in shown(page, "gotchasBefore")
+    page.select_option("#prebuiltHardware", "rak")
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    assert "--nrf52.zip" in shown(page, "gotchasBefore")
+    assert "5 to 10 minutes" in shown(page, "gotchasDuring")
+    page.select_option("#prebuiltFamily", "noc02")
+    assert "amplifier" not in shown(page, "gotchasBefore")
+
+
+@pytest.mark.parametrize("width", [360, 1280])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_gotcha_sections_fit_and_are_keyboard_reachable(page, server_url, width, theme):
+    page.set_viewport_size({"width": width, "height": 900})
+    page.add_init_script(f"localStorage.setItem('meshcore-flasher-theme', '{theme}')")
+    page.goto(server_url)
+    for id in ("gotchasBefore", "gotchasDuring", "gotchasAfter"):
+        summary = page.locator(f"#{id} summary")
+        summary.focus()
+        page.keyboard.press("Enter")
+        expect(page.locator(f"#{id}")).to_have_attribute("open", "")
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    # No text sticks out of its box when everything is open.
+    assert page.evaluate("""() => [...document.querySelectorAll('.gotcha-more, #backupWarning')]
+        .every(box => box.scrollWidth <= box.clientWidth + 1)""")
+
+
+def test_gotcha_text_is_plain_and_says_nothing_twice(page, server_url):
+    html = page.request.get(server_url).text()
+    start = html.index('id="backupWarning"')
+    section = html[start:html.index('id="downloadBtn"')] + html[html.index('id="gotchasDuring"'):html.index('id="uf2Fallback"')]
+    assert "—" not in section and "–" not in section and " - " not in section
+    assert "legal" not in section.lower()
+    assert "not built yet" not in section
+    assert html.count("Back up first") == 1
+    assert html.count("full minute") == 1
