@@ -305,10 +305,12 @@ def _get_official_releases() -> dict[str, str]:
     return _get_releases(GITHUB_URL)
 
 
-PREBUILT_FAMILIES = {
-    "bbn": ("BBN Brew", "bbn-brew-v", "bbn-brew"),
-    "noc01": ("Just NOC (jhuebert’s filter)", "noc-schema-01-v", "repeater-filter-noc-schema-01"),
-    "noc02": ("NOC + Dale’s spam model", "noc-schema-02-v", "repeater-filter-noc-schema-02"),
+PREBUILT_FAMILIES = {   # shown in this order
+    "bbn": ("BBN Brew (NOC Schema 2 + various features)", "bbn-brew-v", "bbn-brew"),
+    "noc02": ("NOC Schema 2 (NOC + JHubert’s filters + Dale’s Spam 9 Model)", "noc-schema-02-v",
+              "repeater-filter-noc-schema-02"),
+    "noc01": ("NOC Schema 1 (NOC + JHubert’s filters + JHubert’s Spamguard model)", "noc-schema-01-v",
+              "repeater-filter-noc-schema-01"),
 }
 PREBUILT_ASSET = re.compile(r"(?P<env>[A-Za-z0-9_-]{1,100})--(?P<arch>esp32|nrf52|rp2040|stm32)\.(?P<format>bin|zip|uf2|hex)")
 LEGACY_PREBUILT_ASSET = re.compile(

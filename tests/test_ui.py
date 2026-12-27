@@ -818,9 +818,9 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     uf2 = f"{board}--nrf52.uf2"
     page.add_init_script("Object.defineProperty(navigator, 'serial', {value: undefined})")
     page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
-        {"id": "bbn", "label": "BBN Brew", "releases": [empty_tag, tag], "image_releases": [tag]},
-        {"id": "noc01", "label": "Just NOC", "releases": [], "source_branch": "repeater-filter-noc-schema-01"},
-        {"id": "noc02", "label": "NOC + Dale’s spam model", "releases": []},
+        {"id": "bbn", "label": "BBN Brew (NOC Schema 2 + various features)", "releases": [empty_tag, tag], "image_releases": [tag]},
+        {"id": "noc01", "label": "NOC Schema 1 (NOC + JHubert’s filters + JHubert’s Spamguard model)", "releases": [], "source_branch": "repeater-filter-noc-schema-01"},
+        {"id": "noc02", "label": "NOC Schema 2 (NOC + JHubert’s filters + Dale’s Spam 9 Model)", "releases": []},
     ]}))
     page.route(f"**/api/prebuilt/{tag}", lambda route: route.fulfill(json={"targets": [
         {"env": board, "label": "RAK4631 · Repeater", "arch": "nrf52", "assets": {"uf2": uf2}},

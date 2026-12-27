@@ -1397,7 +1397,12 @@ def test_prebuilt_catalog_serves_only_matching_release_assets(client, monkeypatc
 
     monkeypatch.setattr(app_module.urllib.request, "urlopen", fetch)
     families = client.get("/api/prebuilt").json["families"]
-    assert [family["releases"] for family in families] == [["bbn-brew-v0.3.3"], [], [tag]]
+    assert [family["releases"] for family in families] == [["bbn-brew-v0.3.3"], [tag], []]
+    assert [(family["id"], family["label"]) for family in families] == [
+        ("bbn", "BBN Brew (NOC Schema 2 + various features)"),
+        ("noc02", "NOC Schema 2 (NOC + JHubert’s filters + Dale’s Spam 9 Model)"),
+        ("noc01", "NOC Schema 1 (NOC + JHubert’s filters + JHubert’s Spamguard model)"),
+    ]
     targets = client.get(f"/api/prebuilt/{tag}").json["targets"]
     assert [board["assets"] for board in targets] == [
         {"bin": merged}, {"bin": other}, {"hex": hardware_variant}, {"uf2": pico},
