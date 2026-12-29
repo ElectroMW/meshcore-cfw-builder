@@ -246,6 +246,9 @@ def _get_branch_head_commit(branch: str) -> str:
 
 RELEASES_LOCK = threading.Lock()
 RELEASES_CACHE: dict[tuple[str, str, bool], tuple[float, dict[str, str]]] = {}
+# The standard MeshCore version each release says it is based on ("... based on MeshCore v1.19.0."), by tag.
+RELEASE_BASES: dict[str, str] = {}
+MESHCORE_BASE = re.compile(r"\bbased on (?:standard )?MeshCore (v\d+\.\d+\.\d+)\b", re.I)
 
 
 def _get_releases(repo_url: str, *, include_prereleases: bool = False,
@@ -277,6 +280,10 @@ def _get_releases(repo_url: str, *, include_prereleases: bool = False,
                 tag = item["tag_name"]
                 date = (item.get("published_at") or "")[:10]
                 releases[tag] = date
+                base = MESHCORE_BASE.search(item.get("body") or "")
+                if base:
+                    with RELEASES_LOCK:
+                        RELEASE_BASES[tag] = base.group(1)
                 if require_images and _prebuilt_family(tag):
                     try:
                         if _collect_prebuilt_targets(item.get("assets", [])):
@@ -1506,7 +1513,9 @@ def api_prebuilt_releases():
     return jsonify({"repo_url": MESHCORE_REPO_URL, "families": [
         {"id": key, "label": label, "source_branch": source_branch,
          "releases": [tag for tag in releases if _prebuilt_family(tag) == key],
-         "image_releases": [tag for tag in images if _prebuilt_family(tag) == key]}
+         "image_releases": [tag for tag in images if _prebuilt_family(tag) == key],
+         "meshcore_versions": {tag: RELEASE_BASES[tag] for tag in releases
+                               if _prebuilt_family(tag) == key and tag in RELEASE_BASES}}
         for key, (label, _, source_branch) in PREBUILT_FAMILIES.items()
     ]})
 

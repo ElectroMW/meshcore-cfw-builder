@@ -922,6 +922,24 @@ def test_repo_release_catalog_and_tag_source(client, monkeypatch):
     )
 
 
+def test_prebuilt_catalog_gives_the_meshcore_version_each_release_is_based_on(client, monkeypatch):
+    monkeypatch.setattr(app_module, "RELEASES_CACHE", {})
+    monkeypatch.setattr(app_module, "RELEASE_BASES", {})
+    releases = [
+        {"tag_name": "bbn-brew-v0.7.0", "draft": False, "prerelease": False, "assets": [],
+         "body": "BBN Brew 0.7.0 is based on MeshCore v1.19.0. Files for each board."},
+        {"tag_name": "bbn-brew-v0.3.3", "draft": False, "prerelease": False, "assets": [],
+         "body": "Board-specific firmware images for this tag."},
+        {"tag_name": "bbn-brew-v0.3.2", "draft": False, "prerelease": False, "assets": [], "body": None},
+        {"tag_name": "bbn-brew-v0.9.0", "draft": True, "prerelease": False, "assets": [],
+         "body": "based on MeshCore v1.20.0"},
+    ]
+    monkeypatch.setattr(app_module.urllib.request, "urlopen",
+                        lambda request, **kwargs: io.BytesIO(json.dumps(releases).encode()))
+    family = client.get("/api/prebuilt").get_json()["families"][0]
+    assert family["meshcore_versions"] == {"bbn-brew-v0.7.0": "v1.19.0"}
+
+
 def test_prebuilt_release_catalog_identifies_downloadable_releases(client, monkeypatch):
     monkeypatch.setattr(app_module, "RELEASES_CACHE", {})
     available = "bbn-brew-v0.3.2"

@@ -1093,7 +1093,9 @@
     const family = prebuiltFamilies.find(family => family.id === id);
     const tags = family?.releases || [];
     const requested = restore ? _getParam('tag') : null;
-    const tag = fillPrebuiltSelect('prebuiltRelease', 'Select release', tags.map(tag => [tag, tag]),
+    const bases = family?.meshcore_versions || {};
+    const tag = fillPrebuiltSelect('prebuiltRelease', 'Select release',
+      tags.map(tag => [tag, bases[tag] ? `${tag} (MeshCore ${bases[tag]})` : tag]),
       requested || family?.image_releases?.[0] || tags[0]);
     selectPrebuiltRelease(tag, restore ? _getParam('board') : '', restore && !!requested && !tag);
   }

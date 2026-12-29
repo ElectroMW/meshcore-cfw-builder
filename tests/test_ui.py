@@ -818,7 +818,8 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     uf2 = f"{board}--nrf52.uf2"
     page.add_init_script("Object.defineProperty(navigator, 'serial', {value: undefined})")
     page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
-        {"id": "bbn", "label": "BBN Brew (NOC Schema 2 + various features)", "releases": [empty_tag, tag], "image_releases": [tag]},
+        {"id": "bbn", "label": "BBN Brew (NOC Schema 2 + various features)", "releases": [empty_tag, tag], "image_releases": [tag],
+         "meshcore_versions": {tag: "v1.19.0"}},
         {"id": "noc01", "label": "NOC Schema 1 (NOC + JHubert’s filters + JHubert’s Spamguard model)", "releases": [], "source_branch": "repeater-filter-noc-schema-01"},
         {"id": "noc02", "label": "NOC Schema 2 (NOC + JHubert’s filters + Dale’s Spam 9 Model)", "releases": []},
     ]}))
@@ -833,6 +834,8 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     expect(page.get_by_role("radio", name="Flash a prebuilt image")).to_be_checked()
     expect(page.locator("#buildBtn")).to_be_hidden()
     expect(page.locator("#prebuiltRelease")).to_have_value(tag)
+    expect(page.locator(f'#prebuiltRelease option[value="{tag}"]')).to_have_text(f"{tag} (MeshCore v1.19.0)")
+    expect(page.locator(f'#prebuiltRelease option[value="{empty_tag}"]')).to_have_text(empty_tag)
     page.select_option("#prebuiltHardware", board)
     expect(page.locator("#statusBadge")).to_have_text("Ready")
     with page.expect_download() as download:
