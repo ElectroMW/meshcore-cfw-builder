@@ -678,6 +678,8 @@
         <li data-gotcha-arch="esp32">The <code>--esp32.bin</code> file is only for USB. The <code>--esp32-wifi-update.bin</code> file is only for the repeater’s Wi-Fi update page.</li>
         <li data-gotcha-arch="nrf52">The <code>.uf2</code> file is for the USB drive that appears in bootloader mode. The <code>--nrf52.zip</code> file is for Bluetooth updates. Don’t unzip it.</li>
         <li id="txLimitNote" hidden>This board’s transmit power is limited to <strong id="txLimitValue"></strong>, to protect its amplifier. That is the radio chip’s setting, and the amplifier adds to it. Rules on power differ by country, so check yours.</li>
+        <li id="g2VlNote" hidden>Station G2: BBN Brew 0.8.0 leaves out the VL53L0X distance-sensor driver, to make room. A VL53L0X on this board’s I2C port won’t report. Other boards keep it.</li>
+        <li id="g2FlagsNote" hidden>Station G2 and G3 (ESP32): this build is made with <code>-fno-exceptions</code>, <code>-mno-target-align</code> and <code>NO_RGB_LED</code>, to make room. Nothing is dropped, but the board’s RGB LED stays off.</li>
         <li>Going back to standard MeshCore? Use v1.19.0 or later. Older versions may not read the saved settings.</li>
       </ul>
     </details>
@@ -1575,8 +1577,9 @@
 
   function currentSelection() {
     const prebuilt = firmwareMode === 'prebuilt';
-    let arch = '', env = '', bbn = false;
+    let arch = '', env = '', bbn = false, tag = '';
     if (prebuilt) {
+      tag = document.getElementById('prebuiltRelease').value;
       env = document.getElementById('prebuiltHardware').value;
       arch = (prebuiltTargets.find(target => target.env === env) || {}).arch || '';
       bbn = document.getElementById('prebuiltFamily').value === 'bbn';
@@ -1584,12 +1587,22 @@
       env = currentEnv || '';
       arch = currentArch;
       bbn = currentBranch === 'bbn-brew' || currentBranch.startsWith('repo-release:bbn-brew-v');
+      tag = currentBranch === 'bbn-brew' ? 'bbn-brew-v99.0' : currentBranch.replace('repo-release:', '');
     }
-    return {arch, env, bbn};
+    return {arch, env, bbn, tag};
+  }
+
+  // BBN Brew 0.8.0 or later (the bbn-brew branch counts as current).
+  function isBbn080(tag) {
+    const m = /^bbn-brew-v(\d+)\.(\d+)/.exec(tag);
+    return !!m && (+m[1] > 0 || +m[2] >= 8);
   }
 
   function refreshGotchas() {
-    const {arch, env, bbn} = currentSelection();
+    const {arch, env, bbn, tag} = currentSelection();
+    const bbn080 = bbn && isBbn080(tag);
+    document.getElementById('g2VlNote').hidden = !(bbn080 && /^Station_G2_/i.test(env));
+    document.getElementById('g2FlagsNote').hidden = !(bbn080 && /^Station_G[23]_/i.test(env));
     for (const item of document.querySelectorAll('[data-gotcha-arch]')) {
       item.hidden = item.dataset.gotchaArch !== arch;
     }

@@ -1049,3 +1049,23 @@ def test_gotcha_text_is_plain_and_says_nothing_twice(page, server_url):
     assert "not built yet" not in section
     assert html.count("Back up first") == 1
     assert html.count("full minute") == 1
+
+
+@pytest.mark.parametrize("branch, env, vl, flags", [
+    ("bbn-brew", "Station_G2_repeater", True, True),
+    ("bbn-brew", "Station_G3_ESP32_repeater", False, True),
+    ("bbn-brew", "heltec_v4_repeater", False, False),
+    ("repo-release:bbn-brew-v0.8.0", "Station_G2_logging_repeater", True, True),
+    ("repo-release:bbn-brew-v0.7.0", "Station_G2_repeater", False, False),
+    ("main", "Station_G2_repeater", False, False),
+])
+def test_station_g2_g3_build_notes_only_on_bbn_080(page, server_url, branch, env, vl, flags):
+    page.route("**/api/branches", lambda route: route.fulfill(json={"branches": ["main", branch]}))
+    page.route("**/api/variants?*", lambda route: route.fulfill(json={"status": "ready", "variants": [
+        {"id": "board", "label": "Board", "arch": "esp32", "envs": [{"id": env, "type": "repeater", "label": "Repeater"}]}]}))
+    page.goto(server_url + "/?mode=custom&branch=" + branch)
+    expect(page.locator("#variantSelect option")).to_have_count(2)
+    page.select_option("#variantSelect", "board")
+    before = shown(page, "gotchasBefore")
+    assert ("VL53L0X" in before) == vl
+    assert ("-fno-exceptions" in before) == flags
