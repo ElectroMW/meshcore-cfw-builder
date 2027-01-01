@@ -1235,7 +1235,7 @@
       assets.wifi_update && fetchArtifact(path(assets.wifi_update), 'Wi-Fi update file'),
     ]);
     if (requestId !== prebuiltRequest || firmwareMode !== 'prebuilt') return;
-    const ready = showFirmware({arch, filename, zip_filename: assets.zip, uf2_filename: assets.uf2, wifi_update_filename: assets.wifi_update},
+    const ready = showFirmware({arch, env, filename, zip_filename: assets.zip, uf2_filename: assets.uf2, wifi_update_filename: assets.wifi_update},
       fwBuffer, zipBuffer, uf2Buffer, dfuBuffer, wifiBuffer);
     setStatus(ready ? 'done' : 'error', ready ? 'Ready' : 'Image unavailable');
     note.textContent = ready ? '' : 'Could not load this image. Select a different board or release to retry.';
@@ -1873,7 +1873,7 @@
         ]);
         // The primary request consumes the build job after the other downloads finish.
         const fwBuffer = await fetchArtifact(`/api/firmware/${jobId}`, 'firmware');
-        if (!showFirmware({...data, arch, filename}, fwBuffer, zipBuffer, uf2Buffer, dfuBuffer)) {
+        if (!showFirmware({...data, arch, filename, env: currentEnv || ''}, fwBuffer, zipBuffer, uf2Buffer, dfuBuffer)) {
           setStatus('error');
         }
       } else {
@@ -1941,13 +1941,16 @@
     const otherWifi = arch === 'esp32' && wifiBuffer;
     setDownload('downloadWifiBtn', otherWifi, data.wifi_update_filename, 'Download Wi-Fi update file');
     otherFirmware.hidden = !(otherZip || otherHex || otherWifi);
-    document.getElementById('otaNote').hidden = !(nrf && otherZip);
+    // `start ota` exists only on repeaters and room servers, never on companion radios.
+    const otaRole = !/companion_radio/i.test(data.env || '');
+    document.getElementById('otaNote').hidden = !(nrf && otherZip && otaRole);
     document.getElementById('wifiNote').hidden = !otherWifi;
     const ota = document.getElementById('otaLink');
-    ota.hidden = !((nrf && otherZip) || otherWifi);
+    ota.hidden = !((nrf && otherZip && otaRole) || otherWifi);
     ota.textContent = otherWifi ? 'Update over Wi-Fi (OTA) instead?' : 'Update over Bluetooth (OTA) instead?';
     document.getElementById('otherFirmwareSummary').textContent = otherWifi
-      ? 'Wi-Fi update file and other files' : 'Bluetooth update (DFU ZIP) and other files';
+      ? 'Wi-Fi update file and other files'
+      : nrf && otherZip && otaRole ? 'Bluetooth update (DFU ZIP) and other files' : 'Other firmware files';
     const downloadNote = document.getElementById('downloadNote');
     downloadNote.hidden = preferUsb || !uf2;
     downloadNote.textContent = nrf

@@ -768,7 +768,8 @@ def test_nrf52_keeps_a_primary_download_when_uf2_is_unavailable(page, server_url
     if has_zip:
         expect(page.locator("#otherFirmware")).to_be_visible()
         expect(page.locator("#downloadHexBtn")).not_to_be_visible()
-        page.get_by_text("Bluetooth update (DFU ZIP) and other files", exact=True).click()
+        # The DFU ZIP is the main download here, so the section holds only the other files.
+        page.get_by_text("Other firmware files", exact=True).click()
         expect(page.locator("#downloadHexBtn")).to_be_visible()
     else:
         expect(page.locator("#otherFirmware")).not_to_be_visible()
@@ -1260,3 +1261,26 @@ def test_wifi_ota_link_only_on_esp32_with_the_wifi_file(fl1_page):
     expect(page.locator("#otherFirmwareSummary")).to_have_text("Bluetooth update (DFU ZIP) and other files")
     expect(link).to_be_hidden()
     assert page.fl1_errors == []
+
+
+def test_no_bluetooth_ota_link_for_an_nrf52_companion_radio(page, server_url):
+    # `start ota` exists only on repeaters and room servers, so a companion's DFU ZIP is just another file.
+    errors = []
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.add_init_script("Object.defineProperty(navigator, 'serial', {value: undefined})")
+    targets = [{"env": "heltec_t114_companion_radio_ble", "hardware": "Heltec T114",
+                "role": "Companion Radio \u2013 BLE", "label": "Heltec T114 \u00b7 Companion Radio \u2013 BLE",
+                "arch": "nrf52", "assets": {"zip": "t114c--nrf52.zip", "uf2": "t114c--nrf52.uf2"}}]
+    page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
+        {"id": "bbn", "label": "BBN Brew", "releases": [FL1_TAG], "image_releases": [FL1_TAG]}]}))
+    page.route(f"**/api/prebuilt/{FL1_TAG}", lambda route: route.fulfill(json={"targets": targets}))
+    page.route(f"**/api/prebuilt/{FL1_TAG}/*", lambda route: route.fulfill(body=b"FILE"))
+    page.goto(server_url)
+    page.select_option("#prebuiltHardware", "Heltec T114")
+    expect(page.locator("#prebuiltRole")).to_have_value("heltec_t114_companion_radio_ble")
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    expect(page.locator("#otaLink")).to_be_hidden()
+    expect(page.locator("#otaNote")).to_be_hidden()
+    expect(page.locator("#otherFirmwareSummary")).to_have_text("Other firmware files")
+    expect(page.locator("#downloadZipBtn")).to_be_attached()
+    assert errors == []
