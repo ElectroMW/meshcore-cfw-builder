@@ -1455,6 +1455,7 @@ def test_prebuilt_wifi_update_file_is_never_the_usb_image(client, monkeypatch):
     legacy_merged = "Heltec_v3_repeater-v1.19.0-a292187-merged.bin"
     legacy_wifi = "Heltec_v3_repeater--esp32-wifi-update.bin"
     assert _wifi_names_ignored_by_both_patterns([wifi, wifi_only, legacy_wifi])
+    assert app_module.WIFI_UPDATE_ASSET.fullmatch(wifi)
     monkeypatch.setattr(app_module, "MESHCORE_REPO_URL", "https://github.com/example/MeshCore.git")
     monkeypatch.setattr(app_module, "PREBUILT_CACHE", {})
     monkeypatch.setattr(app_module, "_get_releases", lambda *a, **kw: {tag: ""})
@@ -1471,14 +1472,62 @@ def test_prebuilt_wifi_update_file_is_never_the_usb_image(client, monkeypatch):
     monkeypatch.setattr(app_module.urllib.request, "urlopen", fetch)
     targets = client.get(f"/api/prebuilt/{tag}").json["targets"]
     assert [(t["env"], t["arch"], t["assets"]) for t in targets] == [
-        ("Heltec_v3_repeater", "esp32", {"bin": legacy_merged}),
-        ("heltec_v4_repeater", "esp32", {"bin": merged}),
+        ("Heltec_v3_repeater", "esp32", {"bin": legacy_merged, "wifi_update": legacy_wifi}),
+        ("heltec_v4_repeater", "esp32", {"bin": merged, "wifi_update": wifi}),
     ]
-    served = [name for t in targets for name in t["assets"].values()]
-    assert wifi not in served and wifi_only not in served and legacy_wifi not in served
-    for name in (wifi, wifi_only, legacy_wifi):
-        assert client.get(f"/api/prebuilt/{tag}/{name}").status_code == 404
+    # It is its own kind, never the USB file, and a file with no USB image beside it is not offered.
+    assert all(t["assets"]["bin"] in (legacy_merged, merged) for t in targets)
+    assert not any(t["env"].startswith("orphan") for t in targets)
+    assert client.get(f"/api/prebuilt/{tag}/{wifi_only}").status_code == 404
     assert not any(wifi in url for url in urls)
+
+
+def test_prebuilt_target_without_a_wifi_update_file_has_no_wifi_kind(client, monkeypatch):
+    tag = "bbn-brew-v1.0.0"
+    monkeypatch.setattr(app_module, "MESHCORE_REPO_URL", "https://github.com/example/MeshCore.git")
+    monkeypatch.setattr(app_module, "PREBUILT_CACHE", {})
+    monkeypatch.setattr(app_module, "_get_releases", lambda *a, **kw: {tag: ""})
+    assets = [{"name": n, "state": "uploaded", "size": 100}
+              for n in ("a_repeater--esp32.bin", "a_repeater--esp32-wifi-update.bin",
+                        "b_repeater--esp32.bin", "c_repeater--nrf52.zip")]
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(
+        json.dumps({"tag_name": tag, "draft": False, "assets": assets}).encode()))
+    targets = {t["env"]: t for t in client.get(f"/api/prebuilt/{tag}").json["targets"]}
+    assert targets["a_repeater"]["assets"] == {"bin": "a_repeater--esp32.bin",
+                                               "wifi_update": "a_repeater--esp32-wifi-update.bin"}
+    assert targets["b_repeater"]["assets"] == {"bin": "b_repeater--esp32.bin"}
+    assert "wifi_update" not in targets["c_repeater"]["assets"]
+    assert targets["a_repeater"]["hardware"] == "A" and targets["a_repeater"]["role"] == "Repeater"
+
+
+def test_prebuilt_targets_split_into_hardware_and_role(client, monkeypatch):
+    tag = "bbn-brew-v1.0.0"
+    monkeypatch.setattr(app_module, "MESHCORE_REPO_URL", "https://github.com/example/MeshCore.git")
+    monkeypatch.setattr(app_module, "PREBUILT_CACHE", {})
+    monkeypatch.setattr(app_module, "_get_releases", lambda *a, **kw: {tag: ""})
+    names = ["heltec_t114_repeater--nrf52.zip", "heltec_t114_companion_radio_ble--nrf52.zip",
+             "heltec_t114_room_server--nrf52.zip", "Station_G2_repeater--esp32.bin"]
+    assets = [{"name": n, "state": "uploaded", "size": 100} for n in names]
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(
+        json.dumps({"tag_name": tag, "draft": False, "assets": assets}).encode()))
+    targets = client.get(f"/api/prebuilt/{tag}").json["targets"]
+    got = {t["env"]: (t["hardware"], t["role"], t["label"]) for t in targets}
+    assert got["heltec_t114_repeater"] == ("Heltec T114", "Repeater", "Heltec T114 · Repeater")
+    assert got["heltec_t114_companion_radio_ble"][:2] == ("Heltec T114", "Companion Radio \u2013 BLE")
+    assert got["heltec_t114_room_server"][:2] == ("Heltec T114", "Room Server")
+    assert got["Station_G2_repeater"][1] == "Repeater"
+
+
+def test_prebuilt_target_with_no_known_role_suffix_falls_back_to_default(client, monkeypatch):
+    tag = "bbn-brew-v1.0.0"
+    monkeypatch.setattr(app_module, "MESHCORE_REPO_URL", "https://github.com/example/MeshCore.git")
+    monkeypatch.setattr(app_module, "PREBUILT_CACHE", {})
+    monkeypatch.setattr(app_module, "_get_releases", lambda *a, **kw: {tag: ""})
+    assets = [{"name": "x_repeater_extra--esp32.bin", "state": "uploaded", "size": 100}]
+    monkeypatch.setattr(app_module.urllib.request, "urlopen", lambda req, timeout: io.BytesIO(
+        json.dumps({"tag_name": tag, "draft": False, "assets": assets}).encode()))
+    (target,) = client.get(f"/api/prebuilt/{tag}").json["targets"]
+    assert target["hardware"] == target["label"] and target["role"] == "Default"
 
 
 def _wifi_names_ignored_by_both_patterns(names):

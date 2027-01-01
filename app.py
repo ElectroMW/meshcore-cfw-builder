@@ -321,6 +321,7 @@ PREBUILT_FAMILIES = {   # shown in this order
               "repeater-filter-noc-schema-01"),
 }
 PREBUILT_ASSET = re.compile(r"(?P<env>[A-Za-z0-9_-]{1,100})--(?P<arch>esp32|nrf52|rp2040|stm32)\.(?P<format>bin|zip|uf2|hex)")
+WIFI_UPDATE_ASSET = re.compile(r"(?P<env>[A-Za-z0-9_-]{1,100})--esp32-wifi-update\.bin")
 LEGACY_PREBUILT_ASSET = re.compile(
     r"(?P<env>[A-Za-z0-9_-]{1,100}?)-(?P<version>v[0-9]+\.[0-9]+(?:\.[0-9]+)?(?:[-.][A-Za-z0-9]+)*?)"
     r"(?P<merged>-merged)?\.(?P<format>bin|zip|uf2|hex)", re.IGNORECASE,
@@ -348,7 +349,12 @@ def _collect_prebuilt_targets(assets):
                  if asset["state"] == "uploaded" and 0 < asset["size"] <= PREBUILT_LIMIT]
     targets = {}
     legacy = {}
+    wifi_updates = {}
     for filename in filenames:
+        wifi = WIFI_UPDATE_ASSET.fullmatch(filename)
+        if wifi:
+            wifi_updates[wifi.group("env")] = filename
+            continue
         match = PREBUILT_ASSET.fullmatch(filename)
         if not match:
             match = LEGACY_PREBUILT_ASSET.fullmatch(filename)
@@ -382,6 +388,12 @@ def _collect_prebuilt_targets(assets):
             continue
         targets[env] = {"env": env, "arch": arch, "assets": assets}
 
+    # The app-only Wi-Fi update file is never the USB image. It is offered only next to an
+    # ESP32 target that already has its USB file, and only as its own "wifi_update" kind.
+    for env, filename in wifi_updates.items():
+        target = targets.get(env)
+        if target and target["arch"] == "esp32" and "bin" in target["assets"]:
+            target["assets"]["wifi_update"] = filename
     return targets
 
 
@@ -413,9 +425,10 @@ def _prebuilt_targets(tag):
     result = sorted(targets.values(), key=lambda target: target["env"].casefold())
     for target in result:
         env = target["env"]
-        label = next((f"{_variant_folder_to_label(env[:-len(suffix)])} · {role}"
+        split = next(((_variant_folder_to_label(env[:-len(suffix)]), role)
                       for suffix, role, _ in ENV_SUFFIXES if env.lower().endswith(suffix)), None)
-        target["label"] = label or _variant_folder_to_label(env)
+        target["label"] = f"{split[0]} · {split[1]}" if split else _variant_folder_to_label(env)
+        target["hardware"], target["role"] = split or (target["label"], "Default")
     with RELEASES_LOCK:
         if len(PREBUILT_CACHE) >= 48:
             PREBUILT_CACHE.pop(next(iter(PREBUILT_CACHE)))
@@ -1533,7 +1546,8 @@ def api_prebuilt_targets(tag):
 
 @app.get("/api/prebuilt/<tag>/<filename>")
 def api_prebuilt_artifact(tag, filename):
-    if not (PREBUILT_ASSET.fullmatch(filename) or LEGACY_PREBUILT_ASSET.fullmatch(filename)):
+    if not (PREBUILT_ASSET.fullmatch(filename) or WIFI_UPDATE_ASSET.fullmatch(filename)
+            or LEGACY_PREBUILT_ASSET.fullmatch(filename)):
         return jsonify({"error": "Release image not found"}), 404
     serial_dfu = request.args.get("format") == "serial-dfu"
     try:

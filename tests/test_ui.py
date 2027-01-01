@@ -692,7 +692,7 @@ def test_nrf52_flash_and_uf2_use_the_finished_build_architecture(page, server_ur
     with page.expect_download() as download:
         page.get_by_role("button", name="Download UF2", exact=True).click()
     assert download.value.suggested_filename == "meshcore_rak4631_repeater.uf2"
-    page.get_by_text("Other firmware files", exact=True).click()
+    page.get_by_text("Bluetooth update (DFU ZIP) and other files", exact=True).click()
     expect(page.locator("#downloadZipBtn")).to_be_visible()
     expect(page.locator("#downloadHexBtn")).to_be_visible()
     with page.expect_download() as download:
@@ -768,7 +768,7 @@ def test_nrf52_keeps_a_primary_download_when_uf2_is_unavailable(page, server_url
     if has_zip:
         expect(page.locator("#otherFirmware")).to_be_visible()
         expect(page.locator("#downloadHexBtn")).not_to_be_visible()
-        page.get_by_text("Other firmware files", exact=True).click()
+        page.get_by_text("Bluetooth update (DFU ZIP) and other files", exact=True).click()
         expect(page.locator("#downloadHexBtn")).to_be_visible()
     else:
         expect(page.locator("#otherFirmware")).not_to_be_visible()
@@ -836,13 +836,14 @@ def test_prebuilt_is_default_and_refresh_restores_image_without_a_custom_build(p
     expect(page.locator("#prebuiltRelease")).to_have_value(tag)
     expect(page.locator(f'#prebuiltRelease option[value="{tag}"]')).to_have_text(f"{tag} (MeshCore v1.19.0)")
     expect(page.locator(f'#prebuiltRelease option[value="{empty_tag}"]')).to_have_text(empty_tag)
-    page.select_option("#prebuiltHardware", board)
+    page.select_option("#prebuiltHardware", "RAK4631 · Repeater")   # no hardware/role in the data: label, role Default
+    expect(page.locator("#prebuiltRole")).to_have_value(board)
     expect(page.locator("#statusBadge")).to_have_text("Ready")
     with page.expect_download() as download:
         page.get_by_role("button", name="Download UF2", exact=True).click()
     assert download.value.suggested_filename == uf2
     page.reload()
-    expect(page.locator("#prebuiltHardware")).to_have_value(board)
+    expect(page.locator("#prebuiltRole")).to_have_value(board)
     expect(page.locator("#statusBadge")).to_have_text("Ready")
     page.select_option("#prebuiltRelease", empty_tag)
     expect(page.get_by_role("link", name="Build this release from source")).to_have_attribute(
@@ -1012,9 +1013,10 @@ def test_gotchas_follow_the_prebuilt_family_and_board(page, server_url):
     page.goto(server_url)
     expect(page.locator("#prebuiltFamily")).to_have_value("bbn")
     expect(page.locator("#prebuiltHardware option")).to_have_count(3)
-    page.select_option("#prebuiltHardware", "Station_G2_repeater")
+    page.select_option("#prebuiltHardware", "Station G2")
+    expect(page.locator("#prebuiltRole")).to_have_value("Station_G2_repeater")
     assert "limited to 19 dBm" in shown(page, "gotchasBefore")
-    page.select_option("#prebuiltHardware", "rak")
+    page.select_option("#prebuiltHardware", "RAK4631")
     expect(page.locator("#statusBadge")).to_have_text("Ready")
     assert "--nrf52.zip" in shown(page, "gotchasBefore")
     assert "5 to 10 minutes" in shown(page, "gotchasDuring")
@@ -1069,3 +1071,192 @@ def test_station_g2_g3_build_notes_only_on_bbn_080(page, server_url, branch, env
     before = shown(page, "gotchasBefore")
     assert ("VL53L0X" in before) == vl
     assert ("-fno-exceptions" in before) == flags
+
+
+# ── fl-1: hardware and role menus, board filter, OTA links ────────────────────
+
+FL1_TAG = "bbn-brew-v0.8.0"
+FL1_TARGETS = [
+    {"env": "heltec_t114_repeater", "hardware": "Heltec T114", "role": "Repeater", "label": "Heltec T114 · Repeater",
+     "arch": "nrf52", "assets": {"zip": "t114r--nrf52.zip", "uf2": "t114r--nrf52.uf2", "hex": "t114r--nrf52.hex"}},
+    {"env": "heltec_t114_room_server", "hardware": "Heltec T114", "role": "Room Server", "label": "Heltec T114 · Room Server",
+     "arch": "nrf52", "assets": {"zip": "t114s--nrf52.zip", "uf2": "t114s--nrf52.uf2", "hex": "t114s--nrf52.hex"}},
+    {"env": "heltec_v4_repeater", "hardware": "Heltec V4", "role": "Repeater", "label": "Heltec V4 · Repeater",
+     "arch": "esp32", "assets": {"bin": "v4--esp32.bin", "wifi_update": "v4--esp32-wifi-update.bin"}},
+    {"env": "heltec_v4_room_server", "hardware": "Heltec V4", "role": "Room Server", "label": "Heltec V4 · Room Server",
+     "arch": "esp32", "assets": {"bin": "v4s--esp32.bin"}},
+    {"env": "rak_repeater", "hardware": "RAK4631", "role": "Repeater", "label": "RAK4631 · Repeater",
+     "arch": "nrf52", "assets": {"uf2": "rak--nrf52.uf2"}},
+    {"env": "oldboard", "label": "Old board", "arch": "esp32", "assets": {"bin": "old--esp32.bin"}},
+]
+
+
+@pytest.fixture()
+def fl1_page(page, server_url):
+    errors = []
+    page.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
+    page.on("pageerror", lambda exc: errors.append(str(exc)))
+    page.add_init_script("Object.defineProperty(navigator, 'serial', {value: undefined})")
+    page.route("**/api/prebuilt", lambda route: route.fulfill(json={"families": [
+        {"id": "bbn", "label": "BBN Brew", "releases": [FL1_TAG], "image_releases": [FL1_TAG]}]}))
+    page.route(f"**/api/prebuilt/{FL1_TAG}", lambda route: route.fulfill(json={"targets": FL1_TARGETS}))
+    page.route(f"**/api/prebuilt/{FL1_TAG}/*", lambda route: route.fulfill(body=b"FILE"))
+    page.goto(server_url)
+    expect(page.locator("#prebuiltHardware option")).to_have_count(5)
+    page.fl1_errors = errors
+    return page
+
+
+def test_hardware_menu_lists_each_board_once_and_role_follows(fl1_page):
+    page = fl1_page
+    names = page.locator("#prebuiltHardware option").all_text_contents()
+    assert names == ["Select hardware", "Heltec T114", "Heltec V4", "Old board", "RAK4631"]
+    expect(page.locator("#prebuiltRole")).to_be_disabled()
+    expect(page.locator("#prebuiltRole")).to_have_value("")
+    page.select_option("#prebuiltHardware", "Heltec T114")
+    assert page.locator("#prebuiltRole option").all_text_contents() == ["Select role", "Repeater", "Room Server"]
+    expect(page.locator("#prebuiltRole")).to_have_value("")
+    page.select_option("#prebuiltRole", "heltec_t114_room_server")
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    # Changing board keeps the same role if the new board has it, and the URL names the env.
+    page.select_option("#prebuiltHardware", "Heltec V4")
+    expect(page.locator("#prebuiltRole")).to_have_value("heltec_v4_room_server")
+    assert "board=heltec_v4_room_server" in page.url
+    # A board with one role chooses it by itself; one with no role data falls back to Default.
+    page.select_option("#prebuiltHardware", "RAK4631")
+    expect(page.locator("#prebuiltRole")).to_have_value("rak_repeater")
+    page.select_option("#prebuiltHardware", "Old board")
+    assert page.locator("#prebuiltRole option").all_text_contents() == ["Select role", "Default"]
+    expect(page.locator("#prebuiltRole")).to_have_value("oldboard")
+    # A role the new board lacks leaves the role empty and the firmware cleared.
+    page.select_option("#prebuiltHardware", "Heltec T114")
+    expect(page.locator("#prebuiltRole")).to_have_value("")
+    expect(page.locator("#flashContainer")).to_be_hidden()
+    assert page.fl1_errors == []
+
+
+def test_board_in_the_url_restores_hardware_and_role(page, server_url, fl1_page):
+    fl1_page.goto(server_url + "/?mode=prebuilt&type=bbn&tag=" + FL1_TAG + "&board=heltec_v4_room_server")
+    expect(fl1_page.locator("#prebuiltHardware")).to_have_value("Heltec V4")
+    expect(fl1_page.locator("#prebuiltRole")).to_have_value("heltec_v4_room_server")
+
+
+@pytest.mark.parametrize("typed, expected", [
+    ("t114", ["Heltec T114"]), ("T-114", ["Heltec T114"]), ("heltec t1", ["Heltec T114"]),
+    ("HELTEC", ["Heltec T114", "Heltec V4"]), ("zzz", []),
+])
+def test_prebuilt_filter_matches_ignoring_case_spaces_and_hyphens(fl1_page, typed, expected):
+    page = fl1_page
+    box = page.locator("#prebuiltHardwareFilter")
+    expect(box).to_have_attribute("type", "search")
+    expect(box).to_have_attribute("enterkeyhint", "search")
+    expect(box).to_have_attribute("placeholder", "Type part of a board name")
+    box.fill(typed)
+    shown = page.locator("#prebuiltHardware option").all_text_contents()[1:]
+    assert shown == (expected or ["No board matches"])
+    if not expected:
+        expect(page.locator("#prebuiltHardware option").last).to_be_disabled()
+    box.fill("")
+    expect(page.locator("#prebuiltHardware option")).to_have_count(5)
+
+
+def test_prebuilt_filter_keeps_a_matching_choice_and_drops_a_hidden_one(fl1_page):
+    page = fl1_page
+    page.select_option("#prebuiltHardware", "Heltec V4")
+    page.select_option("#prebuiltRole", "heltec_v4_repeater")
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    page.locator("#prebuiltHardwareFilter").fill("v4")
+    expect(page.locator("#prebuiltHardware")).to_have_value("Heltec V4")
+    expect(page.locator("#prebuiltRole")).to_have_value("heltec_v4_repeater")
+    expect(page.locator("#prebuiltFamily")).to_have_value("bbn")
+    expect(page.locator("#prebuiltRelease")).to_have_value(FL1_TAG)
+    page.locator("#prebuiltHardwareFilter").fill("rak")
+    expect(page.locator("#prebuiltHardware")).to_have_value("")
+    expect(page.locator("#flashContainer")).to_be_hidden()
+    expect(page.locator("#prebuiltFamily")).to_have_value("bbn")
+    expect(page.locator("#prebuiltRelease")).to_have_value(FL1_TAG)
+    page.keyboard.press("Tab")
+    page.keyboard.press("ArrowDown")
+    assert page.fl1_errors == []
+
+
+def test_custom_variant_filter_works_the_same_way(page, server_url):
+    _route_custom(page, ["main"])
+    page.goto(server_url + "/?mode=custom&branch=main")
+    expect(page.locator("#variantSelect option")).to_have_count(4)
+    box = page.locator("#variantSelectFilter")
+    expect(box).to_have_attribute("type", "search")
+    box.fill("NRF-52")
+    assert page.locator("#variantSelect option").all_text_contents() == ["-- Select hardware --", "nrf52 (NRF52)"]
+    page.select_option("#variantSelect", "nrf52")
+    expect(page.locator("#envSelect")).to_have_value("nrf52_repeater")
+    box.fill("nrf")
+    expect(page.locator("#variantSelect")).to_have_value("nrf52")
+    box.fill("nomatch")
+    assert page.locator("#variantSelect option").all_text_contents()[-1] == "No board matches"
+    expect(page.locator("#variantSelect")).to_have_value("")
+    box.fill("")
+    expect(page.locator("#variantSelect option")).to_have_count(4)
+
+
+def test_bluetooth_ota_link_on_nrf52_opens_the_details_and_works_again(fl1_page):
+    page = fl1_page
+    link = page.get_by_role("button", name="Update over Bluetooth (OTA) instead?")
+    page.select_option("#prebuiltHardware", "RAK4631")
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    expect(link).to_be_hidden()           # no zip for this target
+    page.select_option("#prebuiltHardware", "Heltec T114")
+    page.select_option("#prebuiltRole", "heltec_t114_repeater")
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    expect(link).to_be_visible()
+    expect(page.locator("#otherFirmwareSummary")).to_have_text("Bluetooth update (DFU ZIP) and other files")
+    assert page.evaluate("""() => document.getElementById('otaLink').compareDocumentPosition(
+        document.getElementById('dfuBtn')) & Node.DOCUMENT_POSITION_FOLLOWING""")
+    for _ in range(2):
+        link.click()
+        expect(page.locator("#otherFirmware")).to_have_attribute("open", "")
+        expect(page.locator("#downloadZipBtn")).to_be_focused()
+        expect(page.locator("#otaNote")).to_contain_text("nRF Device Firmware Update")
+        expect(page.locator("#otaNote")).to_contain_text("start ota")
+        expect(page.locator("#wifiNote")).to_be_hidden()
+        expect(page.locator("#downloadWifiBtn")).to_be_hidden()
+        page.locator("#otherFirmware summary").click()
+        expect(page.locator("#otherFirmware")).not_to_have_attribute("open", "")
+    with page.expect_download() as download:
+        link.click()
+        page.locator("#downloadZipBtn").click()
+    assert download.value.suggested_filename == "t114r--nrf52.zip"
+    assert page.fl1_errors == []
+
+
+def test_wifi_ota_link_only_on_esp32_with_the_wifi_file(fl1_page):
+    page = fl1_page
+    link = page.get_by_role("button", name="Update over Wi-Fi (OTA) instead?")
+    page.select_option("#prebuiltHardware", "Heltec V4")
+    page.select_option("#prebuiltRole", "heltec_v4_room_server")     # no wifi file
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    expect(link).to_be_hidden()
+    expect(page.get_by_role("button", name="Update over Bluetooth (OTA) instead?")).to_be_hidden()
+    expect(page.locator("#wifiNote")).to_be_hidden()
+    page.select_option("#prebuiltRole", "heltec_v4_repeater")
+    expect(page.locator("#statusBadge")).to_have_text("Ready")
+    expect(link).to_be_visible()
+    expect(page.locator("#otherFirmwareSummary")).to_have_text("Wi-Fi update file and other files")
+    link.click()
+    expect(page.locator("#otherFirmware")).to_have_attribute("open", "")
+    expect(page.locator("#downloadWifiBtn")).to_be_focused()
+    for text in ("MeshCore-OTA", "Started: http://192.168.4.1/update", "start ota", "Use the --esp32.bin file only over USB"):
+        expect(page.locator("#wifiNote")).to_contain_text(text)
+    expect(page.locator("#otaNote")).to_be_hidden()
+    expect(page.locator("#downloadZipBtn")).to_be_hidden()
+    # The USB file stays the main download.
+    expect(page.locator("#downloadBtn")).to_have_text("Download firmware")
+    with page.expect_download() as download:
+        page.locator("#downloadWifiBtn").click()
+    assert download.value.suggested_filename == "v4--esp32-wifi-update.bin"
+    # Moving to an nRF52 board swaps the wording back.
+    page.select_option("#prebuiltHardware", "Heltec T114")
+    page.select_option("#prebuiltRole", "heltec_t114_repeater")
+    expect(page.locator("#otherFirmwareSummary")).to_have_text("Bluetooth update (DFU ZIP) and other files")
+    expect(link).to_be_hidden()
+    assert page.fl1_errors == []

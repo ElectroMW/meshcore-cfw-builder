@@ -79,7 +79,7 @@
       color: var(--text-muted);
       margin-bottom: 0.35rem;
     }
-    select, input[type="text"], input[type="number"] {
+    select, input[type="text"], input[type="number"], input[type="search"] {
       width: 100%;
       background: var(--surface2);
       border: 1px solid var(--border);
@@ -278,6 +278,11 @@
       font-size: 0.85rem;
     }
     .other-firmware summary { cursor: pointer; }
+    .board-filter { margin-bottom: 0.4rem; }
+    .ota-link, .ota-note { font-size: 0.85rem; line-height: 1.5; }
+    .ota-link { display: block; margin: 0 0 0.6rem; color: var(--accent); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; text-decoration: underline; font: inherit; font-size: 0.85rem; }
+    .ota-link[hidden], .ota-note[hidden] { display: none; }
+    .ota-note { color: var(--text-muted); margin: 0.6rem 0; }
     .other-firmware ol { margin: 0.5rem 0 0.5rem 1.25rem; line-height: 1.5; }
     .other-firmware p { line-height: 1.5; }
 
@@ -581,7 +586,7 @@
       .log-panel { position: static; }
       .log-box { height: 18rem; }
       .console-box { height: 14rem; }
-      select, input[type="text"], input[type="number"] { font-size: 1rem; }
+      select, input[type="text"], input[type="number"], input[type="search"] { font-size: 1rem; }
       .download-btn, .alternate-download-btn { overflow-wrap: anywhere; }
     }
   .firmware-modes {
@@ -705,9 +710,17 @@
           </select>
         </div>
         <div class="field">
-          <label for="prebuiltHardware">Hardware and role</label>
-          <select id="prebuiltHardware" onchange="selectPrebuiltHardware(this.value)" disabled>
+          <label for="prebuiltHardwareFilter">Filter boards</label>
+          <input type="search" id="prebuiltHardwareFilter" class="board-filter" placeholder="Type part of a board name" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" oninput="filterBoards('prebuiltHardware')" disabled>
+          <label for="prebuiltHardware">Hardware</label>
+          <select id="prebuiltHardware" onchange="selectPrebuiltBoard(this.value)" disabled>
             <option value="">Select a release</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="prebuiltRole">Role</label>
+          <select id="prebuiltRole" onchange="selectPrebuiltHardware(this.value)" disabled>
+            <option value="">Select hardware first</option>
           </select>
         </div>
         <p class="source-note" id="prebuiltNote" role="status"></p>
@@ -727,7 +740,9 @@
         <p id="releaseLoadNote" class="source-note" role="status" hidden>Official MeshCore releases are currently unavailable.</p>
       </div>
       <div class="field" id="variantField">
-        <label>Hardware variant</label>
+        <label for="variantSelectFilter">Filter boards</label>
+        <input type="search" id="variantSelectFilter" class="board-filter" placeholder="Type part of a board name" enterkeyhint="search" autocomplete="off" autocapitalize="off" spellcheck="false" oninput="filterBoards('variantSelect')">
+        <label for="variantSelect">Hardware variant</label>
         <select id="variantSelect" onchange="onVariantChange(this.value)">
           <option value="">-- Select hardware --</option>
         </select>
@@ -833,6 +848,7 @@
       <p class="flash-note" id="downloadNote" hidden>Put the board in bootloader mode, then copy the UF2 file to the USB drive that appears.</p>
 
       <div class="flash-container" id="flashContainer">
+        <button type="button" class="ota-link" id="otaLink" hidden onclick="openOtaUpdate()">Update over Bluetooth (OTA) instead?</button>
         <button class="dfu-btn" id="dfuBtn" onclick="runFlashOperation(window.triggerDfuMode)" style="display:none">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="flex-shrink:0">
             <path d="M23 4v6h-6"/>
@@ -885,7 +901,10 @@
       </details>
 
       <details class="other-firmware" id="otherFirmware" hidden>
-        <summary>Other firmware files</summary>
+        <summary id="otherFirmwareSummary">Bluetooth update (DFU ZIP) and other files</summary>
+        <p class="ota-note" id="otaNote" hidden><strong>Bluetooth update:</strong> download the DFU ZIP to your phone, then send it to the board with a DFU app, such as Nordic’s <strong>nRF Device Firmware Update</strong> (Android or iPhone) or <strong>nRF Connect</strong>. On the board, start the update first with <code>start ota</code>. Stay close: it takes 5 to 10 minutes. Your key and settings are kept.</p>
+        <p class="ota-note" id="wifiNote" hidden><strong>Wi-Fi update:</strong> download this file to a phone or laptop near the repeater. Log in to the repeater as admin in the MeshCore app and send <code>start ota</code>. The reply is <code>Started: http://192.168.4.1/update</code>. Join the Wi-Fi network <code>MeshCore-OTA</code> (no password; stay connected if your phone says there’s no internet), open that address in a browser, leave <strong>Firmware</strong> selected and choose the file. The page may stay at 100% or lose its connection; the repeater restarts either way, so check the version afterwards. Your key and settings are kept. Use the <code>--esp32.bin</code> file only over USB.</p>
+        <button type="button" class="alternate-download-btn" id="downloadWifiBtn">Download Wi-Fi update file</button>
         <button type="button" class="alternate-download-btn" id="downloadZipBtn">Download DFU ZIP</button>
         <button type="button" class="alternate-download-btn" id="downloadHexBtn">Download HEX</button>
       </details>
@@ -1013,7 +1032,7 @@
 
   function setPrebuiltParams(params) {
     params.set('mode', 'prebuilt');
-    for (const [key, id] of [['type', 'prebuiltFamily'], ['tag', 'prebuiltRelease'], ['board', 'prebuiltHardware']]) {
+    for (const [key, id] of [['type', 'prebuiltFamily'], ['tag', 'prebuiltRelease'], ['board', 'prebuiltRole']]) {
       const value = document.getElementById(id).value;
       if (value) params.set(key, value);
       else params.delete(key);
@@ -1060,7 +1079,7 @@
         loadPrebuiltCatalog();
       } else {
         const tag = document.getElementById('prebuiltRelease').value;
-        if (tag) selectPrebuiltRelease(tag, document.getElementById('prebuiltHardware').value);
+        if (tag) selectPrebuiltRelease(tag, document.getElementById('prebuiltRole').value);
         else selectPrebuiltFamily(document.getElementById('prebuiltFamily').value);
       }
     }
@@ -1072,6 +1091,56 @@
     select.disabled = choices.length === 0;
     if (choices.some(([value]) => value === preferred)) select.value = preferred;
     return select.value;
+  }
+
+  // Boards match anywhere in the name, ignoring case, spaces, hyphens and underscores.
+  const normalizeBoard = text => String(text).toLowerCase().replace(/[\s\-_]+/g, '');
+
+  function renderBoardChoices(select, preferred = '') {
+    const {placeholder, choices} = select._board;
+    const box = document.getElementById(select.id + 'Filter');
+    const needle = normalizeBoard(box.value);
+    const matching = choices.filter(([, label]) => !needle || normalizeBoard(label).includes(needle));
+    const keep = preferred || select.value;
+    select.replaceChildren(new Option(placeholder, ''), ...matching.map(([value, label]) => new Option(label, value)));
+    if (needle && choices.length && !matching.length) {
+      const none = new Option('No board matches', '');
+      none.disabled = true;
+      select.append(none);
+    }
+    select.disabled = choices.length === 0;
+    if (select.id !== 'variantSelect') box.disabled = choices.length === 0;
+    if (matching.some(([value]) => value === keep)) select.value = keep;
+    return select.value;
+  }
+
+  // choices: [[value, label]]. Used by the prebuilt hardware menu and the custom variant menu.
+  function setBoardChoices(id, placeholder, choices, preferred = '') {
+    const select = document.getElementById(id);
+    select._board = {placeholder, choices};
+    return renderBoardChoices(select, preferred);
+  }
+
+  function filterBoards(id) {
+    const select = document.getElementById(id);
+    if (!select._board) return;
+    const before = select.value;
+    renderBoardChoices(select);
+    // The chosen board no longer matches: let the page drop its firmware like any other change.
+    if (select.value !== before) select.dispatchEvent(new Event('change'));
+  }
+
+  const targetHardware = target => target.hardware || target.label;
+  const targetRole = target => target.role || 'Default';
+
+  function selectPrebuiltBoard(hardware, preferredRole = '') {
+    const role = document.getElementById('prebuiltRole');
+    const roleName = preferredRole || (role.value ? role.selectedOptions[0].textContent : '');
+    const targets = prebuiltTargets.filter(target => targetHardware(target) === hardware);
+    const chosen = targets.find(target => targetRole(target) === roleName) || (targets.length === 1 ? targets[0] : null);
+    fillPrebuiltSelect('prebuiltRole', hardware ? 'Select role' : 'Select hardware first',
+      targets.map(target => [target.env, targetRole(target)]), chosen?.env);
+    selectPrebuiltHardware(chosen ? chosen.env : '');
   }
 
   async function loadPrebuiltCatalog() {
@@ -1108,7 +1177,8 @@
     const buildLink = document.getElementById('buildReleaseLink');
     buildLink.hidden = true;
     prebuiltTargets = [];
-    fillPrebuiltSelect('prebuiltHardware', 'Select hardware and role', []);
+    setBoardChoices('prebuiltHardware', 'Select hardware', []);
+    fillPrebuiltSelect('prebuiltRole', 'Select hardware first', []);
     clearPreviousBuild();
     setStatus('idle');
     if (!missingRequestedTag && !restoreBoard) updatePrebuiltUrl();
@@ -1128,8 +1198,11 @@
     const data = await loadSourceCatalog(`/api/prebuilt/${encodeURIComponent(tag)}`);
     if (requestId !== prebuiltRequest || firmwareMode !== 'prebuilt') return;
     prebuiltTargets = data.targets || [];
-    const selected = fillPrebuiltSelect('prebuiltHardware', 'Select hardware and role',
-      prebuiltTargets.map(target => [target.env, target.label]), restoreBoard);
+    const restored = prebuiltTargets.find(target => target.env === restoreBoard);
+    const hardware = [...new Set(prebuiltTargets.map(targetHardware))]
+      .sort((a, b) => a.localeCompare(b, undefined, {sensitivity: 'base', numeric: true}));
+    const selected = setBoardChoices('prebuiltHardware', 'Select hardware',
+      hardware.map(name => [name, name]), restored ? targetHardware(restored) : '');
     note.textContent = !data.targets ? 'Could not load release images. Choose the release again to retry.'
       : !prebuiltTargets.length ? 'This release has no prebuilt images. Choose another tag or use Custom builds.'
       : '';
@@ -1138,7 +1211,7 @@
       buildLink.href = `?${new URLSearchParams({mode: 'custom', branch: `repo-release:${tag}`})}`;
       buildLink.hidden = false;
     }
-    if (selected) selectPrebuiltHardware(selected);
+    if (selected) selectPrebuiltBoard(selected, restored ? targetRole(restored) : '');
   }
 
   async function selectPrebuiltHardware(env) {
@@ -1154,15 +1227,16 @@
     const filename = assets.bin || assets.hex;
     note.textContent = 'Loading firmware…';
     setStatus('running', 'Loading image');
-    const [fwBuffer, zipBuffer, uf2Buffer, dfuBuffer] = await Promise.all([
+    const [fwBuffer, zipBuffer, uf2Buffer, dfuBuffer, wifiBuffer] = await Promise.all([
       filename && fetchArtifact(path(filename), 'firmware'),
       assets.zip && fetchArtifact(path(assets.zip), 'DFU ZIP'),
       assets.uf2 && fetchArtifact(path(assets.uf2), 'UF2'),
       assets.zip && navigator.serial && fetchArtifact(path(assets.zip) + '?format=serial-dfu', 'USB DFU firmware'),
+      assets.wifi_update && fetchArtifact(path(assets.wifi_update), 'Wi-Fi update file'),
     ]);
     if (requestId !== prebuiltRequest || firmwareMode !== 'prebuilt') return;
-    const ready = showFirmware({arch, filename, zip_filename: assets.zip, uf2_filename: assets.uf2},
-      fwBuffer, zipBuffer, uf2Buffer, dfuBuffer);
+    const ready = showFirmware({arch, filename, zip_filename: assets.zip, uf2_filename: assets.uf2, wifi_update_filename: assets.wifi_update},
+      fwBuffer, zipBuffer, uf2Buffer, dfuBuffer, wifiBuffer);
     setStatus(ready ? 'done' : 'error', ready ? 'Ready' : 'Image unavailable');
     note.textContent = ready ? '' : 'Could not load this image. Select a different board or release to retry.';
   }
@@ -1280,6 +1354,7 @@
     // Reset variant/env/flag state
     allVariants = [];
     const variantSel = document.getElementById('variantSelect');
+    variantSel._board = null;
     variantSel.innerHTML = '<option value="">Loading variants…</option>';
     onVariantChange('');
     await loadVariantsForBranch(branch);
@@ -1303,17 +1378,13 @@
         if (attempt === 0) sel.options[0].textContent = 'Discovering variants…';
       }
       allVariants = data.variants || [];
-      sel.innerHTML = '<option value="">-- Select hardware --</option>';
-      allVariants.forEach(v => {
-        const opt = document.createElement('option');
-        opt.value = v.id;
-        opt.textContent = v.arch ? `${v.label} (${v.arch.toUpperCase()})` : v.label;
-        sel.appendChild(opt);
-      });
       if (allVariants.length === 0) {
+        sel._board = null;
         sel.innerHTML = '<option value="">No variants found</option>';
         return;
       }
+      setBoardChoices('variantSelect', '-- Select hardware --',
+        allVariants.map(v => [v.id, v.arch ? `${v.label} (${v.arch.toUpperCase()})` : v.label]));
       // Pre-select variant from URL param if present
       const paramVariant = restoreSelection ? _getParam('variant') : null;
       if (paramVariant && allVariants.find(v => v.id === paramVariant)) {
@@ -1321,7 +1392,7 @@
         onVariantChange(paramVariant, true);
       }
     } catch (e) {
-      if (loadId === variantLoadId) sel.innerHTML = '<option value="">Failed to load variants</option>';
+      if (loadId === variantLoadId) { sel._board = null; sel.innerHTML = '<option value="">Failed to load variants</option>'; }
     }
   }
 
@@ -1563,6 +1634,7 @@
     document.getElementById('buildBtn').disabled = on || !currentEnv;
     document.getElementById('branchSelect').disabled = on;
     document.getElementById('variantSelect').disabled = on;
+    document.getElementById('variantSelectFilter').disabled = on;
     document.getElementById('envSelect').disabled = on;
     for (const mode of document.querySelectorAll('input[name="firmwareMode"]')) mode.disabled = on;
     const spinner = document.getElementById('buildSpinner');
@@ -1580,7 +1652,7 @@
     let arch = '', env = '', bbn = false, tag = '';
     if (prebuilt) {
       tag = document.getElementById('prebuiltRelease').value;
-      env = document.getElementById('prebuiltHardware').value;
+      env = document.getElementById('prebuiltRole').value;
       arch = (prebuiltTargets.find(target => target.env === env) || {}).arch || '';
       bbn = document.getElementById('prebuiltFamily').value === 'bbn';
     } else {
@@ -1654,7 +1726,7 @@
   }
 
   function clearPreviousBuild() {
-    for (const id of ['downloadBtn', 'downloadUf2Btn', 'downloadZipBtn', 'downloadHexBtn']) {
+    for (const id of ['downloadBtn', 'downloadUf2Btn', 'downloadZipBtn', 'downloadHexBtn', 'downloadWifiBtn']) {
       const download = document.getElementById(id);
       download.classList.remove('visible');
       download.onclick = null;
@@ -1665,6 +1737,9 @@
       details.open = false;
     }
     document.getElementById('downloadNote').hidden = true;
+    document.getElementById('otaNote').hidden = true;
+    document.getElementById('wifiNote').hidden = true;
+    document.getElementById('otaLink').hidden = true;
     document.getElementById('flashContainer').classList.remove('visible');
     document.getElementById('consolePanel').classList.remove('visible');
     const flashBtn = document.getElementById('flashBtn');
@@ -1823,7 +1898,7 @@
     }
   }
 
-  function showFirmware(data, fwBuffer, zipBuffer, uf2Buffer, dfuBuffer) {
+  function showFirmware(data, fwBuffer, zipBuffer, uf2Buffer, dfuBuffer, wifiBuffer = null) {
     const {arch, filename} = data;
     const nrf = arch === 'nrf52';
     function setDownload(id, buffer, name, label, type = 'application/octet-stream') {
@@ -1863,7 +1938,16 @@
     uf2Fallback.hidden = !(preferUsb && uf2);
     const otherFirmware = document.getElementById('otherFirmware');
     otherFirmware.open = false;
-    otherFirmware.hidden = !(otherZip || otherHex);
+    const otherWifi = arch === 'esp32' && wifiBuffer;
+    setDownload('downloadWifiBtn', otherWifi, data.wifi_update_filename, 'Download Wi-Fi update file');
+    otherFirmware.hidden = !(otherZip || otherHex || otherWifi);
+    document.getElementById('otaNote').hidden = !(nrf && otherZip);
+    document.getElementById('wifiNote').hidden = !otherWifi;
+    const ota = document.getElementById('otaLink');
+    ota.hidden = !((nrf && otherZip) || otherWifi);
+    ota.textContent = otherWifi ? 'Update over Wi-Fi (OTA) instead?' : 'Update over Bluetooth (OTA) instead?';
+    document.getElementById('otherFirmwareSummary').textContent = otherWifi
+      ? 'Wi-Fi update file and other files' : 'Bluetooth update (DFU ZIP) and other files';
     const downloadNote = document.getElementById('downloadNote');
     downloadNote.hidden = preferUsb || !uf2;
     downloadNote.textContent = nrf
@@ -1895,8 +1979,17 @@
     return true;
   }
 
+  function openOtaUpdate() {
+    const details = document.getElementById('otherFirmware');
+    if (details.hidden) return;
+    details.open = true;
+    details.scrollIntoView({behavior: 'smooth', block: 'center'});
+    const wifi = document.getElementById('downloadWifiBtn');
+    (wifi.classList.contains('visible') ? wifi : document.getElementById('downloadZipBtn')).focus({preventScroll: true});
+  }
+
   async function runFlashOperation(operation) {
-    const selectors = [...document.querySelectorAll('#firmwarePage input[name="firmwareMode"], #firmwarePage select')]
+    const selectors = [...document.querySelectorAll('#firmwarePage input[name="firmwareMode"], #firmwarePage input[type="search"], #firmwarePage select')]
       .filter(element => !element.disabled);
     for (const element of selectors) element.disabled = true;
     try { await operation(); }

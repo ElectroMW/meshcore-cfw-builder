@@ -20,7 +20,7 @@ The builder compiles firmware with PlatformIO, streams build logs, and offers fi
 
 In Chrome or Edge, connect the board over USB, choose **Enter DFU Mode**, then click **Flash Device via USB** and select the bootloader port. For boards that require a manual reset, follow their bootloader instructions before selecting the port.
 
-If either USB step fails, the builder opens **Use a UF2 file instead** when a UF2 is available. On boards that use a double reset, tap **RESET** twice quickly, wait for the bootloader drive, and copy the UF2 file onto it. **Other firmware files** holds the original DFU ZIP and HEX when available. Browsers without Web Serial get a download-first flow.
+If either USB step fails, the builder opens **Use a UF2 file instead** when a UF2 is available. On boards that use a double reset, tap **RESET** twice quickly, wait for the bootloader drive, and copy the UF2 file onto it. **Bluetooth update (DFU ZIP) and other files** holds the original DFU ZIP and HEX when available (on ESP32 boards it is **Wi-Fi update file and other files**, with the Wi-Fi update file). Browsers without Web Serial get a download-first flow.
 
 ![MeshCore Custom Firmware Flasher and Builder](Screenshot.png)
 
